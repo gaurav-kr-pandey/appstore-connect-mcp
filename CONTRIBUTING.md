@@ -30,3 +30,19 @@ npm install
 npm run verify        # lint, typecheck, OpenAPI check, server.json check, PII hygiene check, build, full tests
 npm run test:coverage # inspect branch & line coverage
 ```
+
+## Release publishing
+
+The tag-triggered [release workflow](.github/workflows/release.yml) uses npm Trusted Publishing,
+not a stored npm token. Before the next tag, confirm the package's
+[npm Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) permits direct publish
+for GitHub owner `gaurav-kr-pandey`, repository `appstore-connect-mcp`, workflow
+`release.yml`, with the environment field unset. Match the tag to the package version
+(for example, `v1.0.1` for `1.0.1`). npm automatically attaches provenance for a public
+repository publishing a public package with Trusted Publishing.
+
+The [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.gaurav-kr-pandey%2Fappstore-connect-mcp)
+listing is separate. After the corresponding npm version is public, validate `server.json`
+with `npm run check:server-json` and publish the manifest using the
+[registry publisher guide](https://modelcontextprotocol.io/registry/quickstart).
+Do not republish a manifest version that is already listed.
