@@ -1,0 +1,46 @@
+#!/usr/bin/env node
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { runDoctorCli } from "./cli/doctor.js";
+import { runInitCli } from "./cli/init.js";
+import { createAppStoreConnectServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
+
+async function main(): Promise<void> {
+  const arg = process.argv[2];
+
+  if (arg === "--version" || arg === "-v") {
+    process.stdout.write(`${SERVER_NAME} ${SERVER_VERSION}\n`);
+    return;
+  }
+
+  if (arg === "--help" || arg === "-h") {
+    process.stdout.write(
+      `${SERVER_NAME} v${SERVER_VERSION} — Policy-Hardened App Store Connect MCP Server\n\n` +
+        "Usage:\n" +
+        "  appstore-connect-mcp          Start MCP server over stdio\n" +
+        "  appstore-connect-mcp init     Interactive .p8 key setup & live auth verification\n" +
+        "  appstore-connect-mcp doctor   Read-only diagnostic of credentials, key perms, and API health\n" +
+        "  appstore-connect-mcp --version\n",
+    );
+    return;
+  }
+
+  if (arg === "init") {
+    process.exitCode = await runInitCli();
+    return;
+  }
+
+  if (arg === "doctor") {
+    process.exitCode = await runDoctorCli();
+    return;
+  }
+
+  const { server } = createAppStoreConnectServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+main().catch((err) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(`[${SERVER_NAME}] Fatal startup error: ${msg}`);
+  process.exit(1);
+});

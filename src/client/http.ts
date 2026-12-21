@@ -1,0 +1,466 @@
+import { gunzipSync } from "node:zlib";
+import type { AscTokenManager } from "../auth/jwt.js";
+import { redactHeaders, redactSecrets, redactString } from "../security/redactor.js";
+import {
+  AscApiError,
+  RateLimitError,
+  ReadOnlyBlockedError,
+  RedirectBlockedError,
+  translateAscHttpError,
+} from "./errors.js";
+
+export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
+
+export interface JsonApiResource {
+  type: string;
+  id: string;
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, { data?: unknown; links?: Record<string, string> }>;
+  links?: Record<string, string>;
+}
+
+export interface JsonApiDocument<T = JsonApiResource | JsonApiResource[]> {
+  data?: T;
+  included?: JsonApiResource[];
+  links?: { self?: string; next?: string; first?: string };
+  meta?: Record<string, unknown>;
+}
+
+export interface AscHttpClientOptions {
+  baseUrl: string;
+  readOnly: boolean;
+  debug?: boolean;
+  maxRequestsPerMinute?: number;
+  defaultTimeoutMs?: number;
+  maxGetRetries?: number;
+  fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number) => Promise<void>;
+}
+
+export interface PaginateResult {
+  items: JsonApiResource[];
+  included: JsonApiResource[];
+  pagesFetched: number;
+  truncatedBy?: "maxItems" | "maxChars" | "maxPages";
+  nextCursor?: string;
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_GET_RETRIES = 3;
+const INITIAL_RETRY_DELAY_MS = 800;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_MAX_REQUESTS_PER_MINUTE = 50;
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildQueryString(
+  query?: Record<string, string | number | boolean | readonly (string | number)[] | undefined>,
+): string {
+  if (!query) return "";
+  const params = new URLSearchParams();
+  for (const [key, val] of Object.entries(query)) {
+    if (val === undefined) continue;
+    if (Array.isArray(val)) {
+      params.set(key, val.map(String).join(","));
+    } else {
+      params.set(key, String(val));
+    }
+  }
+  const s = params.toString();
+  return s ? `?${s}` : "";
+}
+
+function isGzipBuffer(buf: Buffer): boolean {
+  return buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+}
+
+/**
+ * Security-hardened Apple App Store Connect HTTP client.
+ *
+ * Guarantees:
+ * - Dual-layer read-only enforcement (throws 403 before JWT signing on non-GET)
+ * - No automatic HTTP redirects (prevents Authorization Bearer leaks)
+ * - Sliding-window client-side rate limiter (default 50 req/min)
+ * - Retries transient 429/5xx/network errors on GET ONLY (never retries writes)
+ * - Recursive redaction of secrets (demoAccountPassword, webhook secrets, JWTs)
+ */
+export class AscHttpClient {
+  private readonly baseUrl: string;
+  readonly readOnly: boolean;
+  private readonly debug: boolean;
+  private readonly maxRequestsPerMinute: number;
+  private readonly defaultTimeoutMs: number;
+  private readonly maxGetRetries: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly sleepImpl: (ms: number) => Promise<void>;
+  private readonly requestTimestamps: number[] = [];
+
+  constructor(
+    private readonly tokenManager: AscTokenManager,
+    options: AscHttpClientOptions,
+  ) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, "").replace(/\/v\d+$/, "");
+    this.readOnly = options.readOnly;
+    this.debug = options.debug ?? false;
+    this.maxRequestsPerMinute = options.maxRequestsPerMinute ?? DEFAULT_MAX_REQUESTS_PER_MINUTE;
+    this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.maxGetRetries = options.maxGetRetries ?? MAX_GET_RETRIES;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sleepImpl = options.sleepImpl ?? defaultSleep;
+  }
+
+  private async enforceRateLimit(): Promise<void> {
+    const now = Date.now();
+    while (
+      this.requestTimestamps.length > 0 &&
+      now - (this.requestTimestamps[0] ?? 0) >= RATE_LIMIT_WINDOW_MS
+    ) {
+      this.requestTimestamps.shift();
+    }
+    if (this.requestTimestamps.length >= this.maxRequestsPerMinute) {
+      const oldest = this.requestTimestamps[0] ?? now;
+      const waitMs = Math.max(50, RATE_LIMIT_WINDOW_MS - (now - oldest) + 50);
+      await this.sleepImpl(waitMs);
+    }
+    this.requestTimestamps.push(Date.now());
+  }
+
+  private resolveApiUrl(
+    path: string,
+    query?: Record<string, string | number | boolean | readonly (string | number)[] | undefined>,
+  ): string {
+    const cleanPath = path.startsWith("/") ? path : `/${path}`;
+    const versionedPath = /^\/v\d+\//.test(cleanPath) ? cleanPath : `/v1${cleanPath}`;
+    return `${this.baseUrl}${versionedPath}${buildQueryString(query)}`;
+  }
+
+  async requestJson<T = JsonApiDocument>(args: {
+    method: HttpMethod;
+    path: string;
+    query?: Record<string, string | number | boolean | readonly (string | number)[] | undefined>;
+    body?: unknown;
+    timeoutMs?: number;
+  }): Promise<{ status: number; data: T }> {
+    // Defense-in-depth read-only block BEFORE JWT signing or network I/O
+    if (this.readOnly && args.method !== "GET") {
+      throw new ReadOnlyBlockedError(args.method, args.path);
+    }
+
+    const url = this.resolveApiUrl(args.path, args.query);
+    const maxAttempts = args.method === "GET" ? this.maxGetRetries : 1;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      await this.enforceRateLimit();
+      const token = await this.tokenManager.getToken(attempt > 1);
+
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+      };
+      let serializedBody: string | undefined;
+      if (args.body !== undefined) {
+        headers["Content-Type"] = "application/json";
+        serializedBody = JSON.stringify(args.body);
+      }
+
+      if (this.debug) {
+        console.error(
+          `[asc-http] ${args.method} ${redactString(url)} attempt=${attempt}/${maxAttempts} headers=${JSON.stringify(redactHeaders(headers))}`,
+        );
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), args.timeoutMs ?? this.defaultTimeoutMs);
+
+      try {
+        const res = await this.fetchImpl(url, {
+          method: args.method,
+          headers,
+          body: serializedBody,
+          redirect: "manual",
+          signal: controller.signal,
+        });
+
+        if (res.status >= 300 && res.status < 400) {
+          throw new RedirectBlockedError(res.status, args.method, args.path);
+        }
+
+        if (res.status === 429) {
+          const retryAfter = Number.parseInt(res.headers.get("retry-after") ?? "2", 10);
+          const safeWait =
+            Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 60) : 2;
+          const err = new RateLimitError(safeWait, args.method, args.path);
+          if (args.method === "GET" && attempt < maxAttempts) {
+            await this.sleepImpl(safeWait * 1000);
+            lastError = err;
+            continue;
+          }
+          throw err;
+        }
+
+        if (res.status === 204) {
+          return { status: 204, data: {} as T };
+        }
+
+        const rawText = await res.text();
+        if (!res.ok) {
+          const apiErr = translateAscHttpError(res.status, args.method, args.path, rawText);
+          // Retry 5xx ONLY on GET; NEVER retry POST/PATCH/DELETE
+          if (args.method === "GET" && res.status >= 500 && attempt < maxAttempts) {
+            await this.sleepImpl(INITIAL_RETRY_DELAY_MS * 2 ** (attempt - 1));
+            lastError = apiErr;
+            continue;
+          }
+          throw apiErr;
+        }
+
+        const parsed = rawText ? (JSON.parse(rawText) as T) : ({} as T);
+        return { status: res.status, data: redactSecrets(parsed) };
+      } catch (err) {
+        lastError = err;
+        if (err instanceof AscApiError) {
+          throw err;
+        }
+        // Network/abort error: retry ONLY on GET
+        if (args.method === "GET" && attempt < maxAttempts) {
+          await this.sleepImpl(INITIAL_RETRY_DELAY_MS * 2 ** (attempt - 1));
+          continue;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new AscApiError(
+          0,
+          "NETWORK_ERROR",
+          `Network error on ${args.method} ${args.path}: ${msg}`,
+          {
+            method: args.method,
+            path: args.path,
+            remediation:
+              args.method === "GET"
+                ? "Check internet connectivity and retry."
+                : "Write was NOT automatically retried to prevent duplicate mutations. Verify current App Store Connect state before retrying.",
+          },
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  async get<T = JsonApiDocument>(
+    path: string,
+    query?: Record<string, string | number | boolean | readonly (string | number)[] | undefined>,
+  ): Promise<T> {
+    const res = await this.requestJson<T>({ method: "GET", path, query });
+    return res.data;
+  }
+
+  async post<T = JsonApiDocument>(path: string, body: unknown): Promise<T> {
+    const res = await this.requestJson<T>({ method: "POST", path, body });
+    return res.data;
+  }
+
+  async patch<T = JsonApiDocument>(path: string, body: unknown): Promise<T> {
+    const res = await this.requestJson<T>({ method: "PATCH", path, body });
+    return res.data;
+  }
+
+  async delete(path: string, body?: unknown): Promise<void> {
+    await this.requestJson({ method: "DELETE", path, body });
+  }
+
+  /**
+   * Fetches gzipped TSV reports (/v1/salesReports, /v1/financeReports) safely,
+   * decompressing automatically and returning plain UTF-8 TSV text.
+   */
+  async getGzippedReport(
+    path: string,
+    query: Record<string, string | number | boolean | undefined>,
+  ): Promise<{ status: number; tsv: string; wasGzipped: boolean }> {
+    const url = this.resolveApiUrl(path, query);
+    await this.enforceRateLimit();
+    const token = await this.tokenManager.getToken();
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.defaultTimeoutMs);
+    try {
+      const res = await this.fetchImpl(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/a-gzip, application/json",
+        },
+        redirect: "manual",
+        signal: controller.signal,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        throw new RedirectBlockedError(res.status, "GET", path);
+      }
+
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (!res.ok) {
+        const text = isGzipBuffer(bytes)
+          ? gunzipSync(bytes).toString("utf8")
+          : bytes.toString("utf8");
+        throw translateAscHttpError(res.status, "GET", path, text);
+      }
+
+      const wasGzipped = isGzipBuffer(bytes);
+      const tsv = (wasGzipped ? gunzipSync(bytes) : bytes).toString("utf8");
+      return { status: res.status, tsv, wasGzipped };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Downloads an Apple presigned report segment URL (no ASC Bearer header sent to third-party storage).
+   */
+  async downloadSignedUrlText(signedUrl: string): Promise<string> {
+    const parsed = new URL(signedUrl);
+    if (parsed.protocol !== "https:") {
+      throw new AscApiError(400, "INVALID_URL", "Refused non-HTTPS report download URL.");
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60_000);
+    try {
+      const res = await this.fetchImpl(signedUrl, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (!res.ok) {
+        throw new AscApiError(
+          res.status,
+          "DOWNLOAD_ERROR",
+          `Signed URL download failed (${res.status}).`,
+        );
+      }
+      return (isGzipBuffer(bytes) ? gunzipSync(bytes) : bytes).toString("utf8");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Follows JSON:API `links.next` while enforcing maxItems, maxPages, and maxResponseChars
+   * cleanly at page boundaries (NFR-04.3).
+   */
+  async paginate(args: {
+    path: string;
+    query?: Record<string, string | number | boolean | readonly (string | number)[] | undefined>;
+    maxItems?: number;
+    maxPages?: number;
+    maxChars?: number;
+    cursorUrl?: string;
+  }): Promise<PaginateResult> {
+    const maxItems = args.maxItems ?? 200;
+    const maxPages = args.maxPages ?? 20;
+    const maxChars = args.maxChars ?? 80_000;
+
+    const items: JsonApiResource[] = [];
+    const includedMap = new Map<string, JsonApiResource>();
+    let pagesFetched = 0;
+    let charEstimate = 0;
+    let nextUrl: string | undefined = args.cursorUrl;
+    let truncatedBy: PaginateResult["truncatedBy"];
+
+    while (pagesFetched < maxPages) {
+      let pagePath = args.path;
+      let pageQuery = pagesFetched === 0 ? args.query : undefined;
+
+      if (nextUrl) {
+        const parsed = parseNextCursor(nextUrl, this.baseUrl);
+        pagePath = parsed.path;
+        pageQuery = parsed.query;
+      }
+
+      const doc = await this.get<JsonApiDocument<JsonApiResource[]>>(pagePath, pageQuery);
+      pagesFetched += 1;
+
+      const pageItems = Array.isArray(doc.data) ? doc.data : [];
+      for (const inc of doc.included ?? []) {
+        includedMap.set(`${inc.type}:${inc.id}`, inc);
+      }
+
+      const pageSizeChars = JSON.stringify(pageItems).length;
+      if (pagesFetched > 1 && charEstimate + pageSizeChars > maxChars) {
+        truncatedBy = "maxChars";
+        return {
+          items,
+          included: Array.from(includedMap.values()),
+          pagesFetched: pagesFetched - 1,
+          truncatedBy,
+          nextCursor: nextUrl,
+        };
+      }
+
+      for (const item of pageItems) {
+        items.push(item);
+        if (items.length >= maxItems) {
+          truncatedBy = doc.links?.next ? "maxItems" : undefined;
+          return {
+            items,
+            included: Array.from(includedMap.values()),
+            pagesFetched,
+            truncatedBy,
+            nextCursor: doc.links?.next,
+          };
+        }
+      }
+
+      charEstimate += pageSizeChars;
+      nextUrl = doc.links?.next;
+      if (!nextUrl) break;
+    }
+
+    if (nextUrl) {
+      truncatedBy = "maxPages";
+    }
+
+    return {
+      items,
+      included: Array.from(includedMap.values()),
+      pagesFetched,
+      truncatedBy,
+      nextCursor: nextUrl,
+    };
+  }
+}
+
+export function parseNextCursor(
+  cursorUrl: string,
+  expectedOrigin: string,
+): { path: string; query: Record<string, string> } {
+  let parsed: URL;
+  try {
+    parsed = new URL(cursorUrl);
+  } catch {
+    throw new AscApiError(400, "INVALID_CURSOR", "Invalid pagination cursor URL.");
+  }
+  const expected = new URL(expectedOrigin);
+  if (parsed.origin !== expected.origin) {
+    throw new AscApiError(
+      400,
+      "CURSOR_ORIGIN_MISMATCH",
+      `Refused pagination cursor pointing to unexpected origin '${parsed.origin}'.`,
+    );
+  }
+  if (!/^\/v[1-4]\//.test(parsed.pathname)) {
+    throw new AscApiError(
+      400,
+      "INVALID_CURSOR_PATH",
+      "Pagination cursor path must start with /v1/-/v4/.",
+    );
+  }
+  const query: Record<string, string> = {};
+  parsed.searchParams.forEach((value, key) => {
+    query[key] = value;
+  });
+  return { path: parsed.pathname, query };
+}

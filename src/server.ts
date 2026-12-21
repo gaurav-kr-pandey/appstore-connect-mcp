@@ -1,0 +1,99 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { AscTokenManager } from "./auth/jwt.js";
+import { AscApiError } from "./client/errors.js";
+import { AscHttpClient } from "./client/http.js";
+import { loadConfig, type ServerConfig } from "./config.js";
+import { createApiEscapeHatchTools } from "./domains/api.js";
+import { createAppsReadTools } from "./domains/apps.js";
+import { createAuditTools } from "./domains/audit.js";
+import { createGrowthReadTools } from "./domains/growth.js";
+import { createIapReadTools } from "./domains/iap.js";
+import { createMediaReadTools } from "./domains/media.js";
+import { createPricingReadTools } from "./domains/pricing.js";
+import { createReviewsReadTools } from "./domains/reviews.js";
+import { createTestFlightReadTools } from "./domains/testflight.js";
+import { createVersionsReadTools } from "./domains/versions.js";
+import { loadPolicyConfig, type PolicyConfig } from "./policy/config.js";
+import { registerResourcesAndPrompts } from "./primitives/index.js";
+import { WriteAuditLogger } from "./security/write-gate.js";
+import { ToolRegistry } from "./tools/registry.js";
+import type { RegisteredToolSpec, ToolContext } from "./tools/types.js";
+
+export const SERVER_NAME = "appstore-connect-mcp";
+export const SERVER_VERSION = "0.1.0";
+
+export interface CreateServerOptions {
+  config?: ServerConfig;
+  policy?: PolicyConfig;
+  client?: AscHttpClient;
+}
+
+export function collectAllToolSpecs(): RegisteredToolSpec[] {
+  return [
+    ...createAuditTools(),
+    ...createAppsReadTools(),
+    ...createVersionsReadTools(),
+    ...createTestFlightReadTools(),
+    ...createMediaReadTools(),
+    ...createIapReadTools(),
+    ...createPricingReadTools(),
+    ...createReviewsReadTools(),
+    ...createGrowthReadTools(),
+    ...createApiEscapeHatchTools(),
+  ];
+}
+
+export function createAppStoreConnectServer(options: CreateServerOptions = {}): {
+  server: McpServer;
+  registry: ToolRegistry;
+  context: ToolContext;
+} {
+  const config = options.config ?? loadConfig();
+  const loadedPolicy = options.policy
+    ? { policy: options.policy }
+    : loadPolicyConfig(config.policyConfigPath);
+
+  let lazyClient: AscHttpClient | null = options.client ?? null;
+
+  const getClient = (): AscHttpClient => {
+    if (lazyClient) return lazyClient;
+    if (!config.credentials) {
+      throw new AscApiError(
+        401,
+        "CREDENTIALS_NOT_CONFIGURED",
+        config.credentialsError ?? "App Store Connect API credentials are not configured.",
+        {
+          remediation:
+            "Set ASC_ISSUER_ID, ASC_KEY_ID, and ASC_PRIVATE_KEY_PATH (or ASC_PRIVATE_KEY), or run: npx @gaurav-kr-pandey/appstore-connect-mcp init",
+        },
+      );
+    }
+    const tokenManager = new AscTokenManager(config.credentials);
+    lazyClient = new AscHttpClient(tokenManager, {
+      baseUrl: config.baseUrl,
+      readOnly: config.readOnly,
+      debug: config.debug,
+    });
+    return lazyClient;
+  };
+
+  const context: ToolContext = {
+    config,
+    policy: loadedPolicy.policy,
+    policySourcePath: loadedPolicy.sourcePath,
+    policyWarning: loadedPolicy.warning,
+    auditLogger: new WriteAuditLogger(config.auditLogPath),
+    getClient,
+  };
+
+  const server = new McpServer({
+    name: SERVER_NAME,
+    version: SERVER_VERSION,
+  });
+
+  const registry = new ToolRegistry();
+  registry.registerAll(server, collectAllToolSpecs(), context);
+  registerResourcesAndPrompts(server, context);
+
+  return { server, registry, context };
+}

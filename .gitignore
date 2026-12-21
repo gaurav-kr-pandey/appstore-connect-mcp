@@ -1,0 +1,25 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Secrets & local configs (NEVER commit)
+.env
+.env.*
+!.env.example
+*.p8
+*.pem
+*.key
+.asc-policy.json
+*.jsonl
+
+# Downloaded Apple OpenAPI spec archive (only generated schema-index.json is committed)
+spec/openapi.oas.json
+spec/*.zip
+
+# OS & editor junk
+.DS_Store
+.vscode/
+.idea/
+*.log

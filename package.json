@@ -1,0 +1,74 @@
+{
+  "name": "@gaurav-kr-pandey/appstore-connect-mcp",
+  "version": "0.1.0",
+  "description": "Security-hardened, policy-aware Model Context Protocol (MCP) server for Apple App Store Connect API v1-v4.6+ with one-call store audits, App Review guardrails, OpenAPI escape hatch, and prompt-injection defense.",
+  "license": "MIT",
+  "type": "module",
+  "mcpName": "io.github.gaurav-kr-pandey/appstore-connect-mcp",
+  "author": "Gaurav Pandey",
+  "homepage": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "app-store-connect",
+    "apple",
+    "ios",
+    "macos",
+    "testflight",
+    "aso",
+    "app-review",
+    "in-app-purchases"
+  ],
+  "bin": {
+    "appstore-connect-mcp": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "schemas",
+    "server.json",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "update:openapi": "tsx scripts/update-openapi.ts",
+    "check:openapi": "tsx scripts/generate-openapi-index.ts --check",
+    "check:pii": "node scripts/check-public-hygiene.mjs",
+    "check:server-json": "node scripts/check-server-json.mjs",
+    "verify": "npm run lint && npm run typecheck && npm run check:openapi && npm run check:server-json && npm run check:pii && npm run build && npm test",
+    "prepublishOnly": "npm run verify"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "jose": "^6.0.11",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^22.15.0",
+    "@vitest/coverage-v8": "^4.1.12",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.gaurav-kr-pandey/appstore-connect-mcp",
+  "title": "App Store Connect MCP Server",
+  "description": "Security-hardened, policy-aware MCP server for Apple App Store Connect API v1-v4.6+ with one-call store audits, App Review policy guardrails, OpenAPI escape hatch, and prompt-injection defense.",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@gaurav-kr-pandey/appstore-connect-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "ASC_ISSUER_ID",
+          "description": "App Store Connect API Issuer UUID",
+          "isRequired": true,
+          "isSecret": false
+        },
+        {
+          "name": "ASC_KEY_ID",
+          "description": "10-character App Store Connect API Key ID",
+          "isRequired": true,
+          "isSecret": false
+        },
+        {
+          "name": "ASC_PRIVATE_KEY_PATH",
+          "description": "Absolute path to your AuthKey_*.p8 private key file (chmod 600 recommended). Provide either ASC_PRIVATE_KEY_PATH or ASC_PRIVATE_KEY.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ASC_PRIVATE_KEY",
+          "description": "Raw PEM or Base64-encoded .p8 private key contents (alternative to ASC_PRIVATE_KEY_PATH).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ASC_VENDOR_NUMBER",
+          "description": "Optional Apple Vendor Number for downloading Sales and Finance reports.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ASC_TOOLSETS",
+          "description": "Comma-separated toolsets to expose (audit,apps,versions,testflight,media,iap,pricing,reviews,growth,api, or all).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ASC_READ_ONLY",
+          "description": "Set to 1 to hide all write tools and refuse every non-GET HTTP request.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ASC_POLICY_CONFIG_PATH",
+          "description": "Optional path to a per-app .asc-policy.json file customizing App Review & ASO rules.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

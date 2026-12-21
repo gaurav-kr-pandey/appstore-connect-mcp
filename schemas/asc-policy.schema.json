@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/gaurav-kr-pandey/appstore-connect-mcp/main/schemas/asc-policy.schema.json",
+  "title": "App Store Connect MCP Policy Configuration",
+  "description": "Optional per-app policy and ASO compliance configuration (.asc-policy.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "defaultAppId": {
+      "type": "string",
+      "description": "Optional default App Store Connect numeric app ID."
+    },
+    "defaultPlatform": {
+      "type": "string",
+      "enum": ["IOS", "MAC_OS", "TV_OS", "VISION_OS"],
+      "description": "Default platform for version and audit lookups."
+    },
+    "minOsVersionFloor": {
+      "type": "string",
+      "pattern": "^\\d+(\\.\\d+){0,2}$",
+      "description": "Maximum allowed minimumOsVersion on shipping builds (e.g., '15.0' catches accidental '26.5' deployment target regressions)."
+    },
+    "canonicalBrandName": {
+      "type": "string",
+      "description": "Preferred brand spelling to enforce across storefront metadata."
+    },
+    "forbiddenBrandTypos": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Deprecated or misspelled brand strings to flag across metadata."
+    },
+    "competitorKeywords": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Competitor brand names blocked in name, subtitle, and keywords under Apple Guideline 5.2.1."
+    },
+    "allowedAppleTrademarks": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Explicitly allowed Apple terms if permitted for a specific app."
+    },
+    "enforceGuideline525Trademarks": {
+      "type": "boolean",
+      "default": true,
+      "description": "Block Apple product/platform trademarks (Mac, macOS, Apple, iPhone, etc.) in App Name and Subtitle."
+    },
+    "enforceGuideline237NoPriceInMetadata": {
+      "type": "boolean",
+      "default": true,
+      "description": "Block price, currency, free, trial, discount, and no-subscription claims in Name, Subtitle, Keywords, and Promotional Text."
+    },
+    "requireManualReleaseBeforePriceCutover": {
+      "type": "boolean",
+      "default": false,
+      "description": "Warn in audits and submissions if releaseType is not MANUAL."
+    },
+    "placeholderBetaDescriptions": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Case-insensitive placeholder TestFlight descriptions to flag (defaults include 'bugs and fixes', 'test', 'tbd')."
+    }
+  }
+}
