@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.gaurav-kr-pandey/appstore-connect-mcp",
   "title": "App Store Connect MCP Server",
-  "description": "Security-hardened, policy-aware MCP server for Apple App Store Connect API v1-v4.6+ with one-call store audits, App Review policy guardrails, OpenAPI escape hatch, and prompt-injection defense.",
+  "description": "Security-hardened, policy-aware App Store Connect MCP server (69 tools + 1,342-op OpenAPI v4.6.1)",
   "version": "1.0.0",
   "repository": {
     "url": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp",

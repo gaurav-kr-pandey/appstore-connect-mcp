@@ -20,6 +20,11 @@ if (srv.name !== pkg.mcpName) {
 if (srv.version !== pkg.version) {
   errors.push(`server.json version (${srv.version}) !== package.json version (${pkg.version})`);
 }
+if (typeof srv.description !== "string" || srv.description.length > 100) {
+  errors.push(
+    `server.json description must be <= 100 characters for Official MCP Registry (got ${srv.description?.length ?? 0})`,
+  );
+}
 const npmPkg = Array.isArray(srv.packages)
   ? srv.packages.find((p) => p.registryType === "npm")
   : null;
