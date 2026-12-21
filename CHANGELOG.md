@@ -2,6 +2,15 @@
 
 All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented in this file.
 
+## [1.0.0] - 2026-12-21
+
+### Changed & Added
+
+- **Licensing & Legal Hardening:** Adopted **Apache License, Version 2.0** ([LICENSE](LICENSE)) with mandatory attribution [NOTICE](NOTICE) (Section 4(d)), explicit [TRADEMARK.md](TRADEMARK.md) brand-separation policy, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and Developer Certificate of Origin (DCO 1.1) sign-off policy in [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Supply-Chain & Repository Governance:** Added GitHub CodeQL v3 SAST workflow (`.github/workflows/codeql.yml`), grouped Dependabot updates (`.github/dependabot.yml`), `.github/CODEOWNERS`, YAML Issue Forms with credential-safety reminders, and PR verification checklist.
+- **Expanded Privacy & Secret Hygiene Scanner:** Extended `scripts/check-public-hygiene.mjs` to scan all repo files, git tracked secret configs, local home-directory paths, cloud/API token prefixes, and git commit author/committer history for personal email leaks.
+- **Production-Ready Documentation:** Upgraded `README.md` with VS Code / Claude Code / Claude Desktop / Antigravity / Cursor / Windsurf / Codex snippets, MCP Inspector debug command, example prompts, STDIO hygiene guarantees, and Apache-2.0 attribution/trademark terms.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

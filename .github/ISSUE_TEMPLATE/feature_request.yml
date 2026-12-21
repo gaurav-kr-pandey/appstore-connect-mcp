@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new App Store Connect workflow tool, policy rule, or MCP prompt
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Workflow Goal
+      description: What App Store Connect workflow are you trying to automate or safeguard?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Which official Apple App Store Connect REST endpoint(s) (v1–v4.6+) or policy check should be supported?
+    validations:
+      required: true
+  - type: checkboxes
+    id: api_purity
+    attributes:
+      label: Official Apple API check
+      options:
+        - label: This request uses official Apple App Store Connect REST APIs (or pure portal deep links) and does not require private web scraping.
+          required: true

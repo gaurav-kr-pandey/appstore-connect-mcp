@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a bug, Apple API schema mismatch, or policy linter false positive
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security Reminder:** Never paste real `.p8` private keys, `ASC_ISSUER_ID`, JWT tokens, or personal emails into a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and which tool/command was invoked.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact tool name, synthetic arguments, and expected vs. actual behavior.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Package & Node.js version
+      placeholder: "e.g. 1.0.0, Node 22.x, macOS 15"
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: MCP Client
+      options:
+        - Antigravity
+        - Claude Code
+        - Claude Desktop
+        - Cursor
+        - Windsurf
+        - OpenAI Codex CLI
+        - VS Code
+        - MCP Inspector / Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Credential safety confirmation
+      options:
+        - label: I confirmed no `.p8` keys, Issuer IDs, tokens, or personal emails are included above.
+          required: true

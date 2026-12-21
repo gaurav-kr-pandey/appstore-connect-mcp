@@ -1,0 +1,15 @@
+# Default repository owner
+* @gaurav-kr-pandey
+
+# Critical security, auth, policy, and release paths
+/src/auth/ @gaurav-kr-pandey
+/src/security/ @gaurav-kr-pandey
+/src/client/ @gaurav-kr-pandey
+/src/policy/ @gaurav-kr-pandey
+/.github/ @gaurav-kr-pandey
+/LICENSE @gaurav-kr-pandey
+/NOTICE @gaurav-kr-pandey
+/TRADEMARK.md @gaurav-kr-pandey
+/SECURITY.md @gaurav-kr-pandey
+/server.json @gaurav-kr-pandey
+/package.json @gaurav-kr-pandey

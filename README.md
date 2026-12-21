@@ -1,27 +1,29 @@
 # App Store Connect MCP Server
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Node >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg)](package.json)
 [![Apple ASC OpenAPI v4.6.1](https://img.shields.io/badge/Apple%20ASC%20OpenAPI-v4.6.1%20(1%2C342%20ops)-black.svg)](src/openapi/schema-index.json)
+[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-server.json%20ready-purple.svg)](server.json)
 [![Zero Telemetry](https://img.shields.io/badge/telemetry-none-success.svg)](SECURITY.md)
 
 **A security-hardened, policy-aware Model Context Protocol (MCP) server for Apple's App Store Connect API (v1–v4.6+).**
 
-Built for iOS, macOS, tvOS, and visionOS developers who want AI assistants (Antigravity, Claude Code, Claude Desktop, Cursor, Windsurf, Codex) to audit releases, catch App Review rejections **before** submission, inspect builds/IAPs/pricing/reports, and safely interact with all **1,342 official Apple REST endpoints** — without risking accidental launches, leaked credentials, or prompt-injection attacks.
+Built for iOS, macOS, iPadOS, tvOS, and visionOS teams who want AI assistants (**Antigravity, Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, OpenAI Codex**) to audit releases, catch App Review rejections **before** submission, sync multi-locale ASO copy, upload builds/screenshots/previews, manage IAPs/TestFlight/pricing, and reach all **1,342 official Apple REST endpoints** — without risking accidental launches, leaked `.p8` keys, or indirect prompt-injection attacks.
 
 ---
 
 ## Why This MCP Server?
 
-| Capability                                      | What You Get                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Apple Review Policy & ASO Linter**            | Offline + live lint rules for **Guideline 5.2.5** (Apple trademarks in Name/Subtitle), **Guideline 5.2.1** (competitor keywords), **Guideline 2.3.7** (multilingual prices/`free`/`trial`/`no subscription` outside Description), character limits (`30/30/100/170/4000`), duplicate keywords, and custom `.asc-policy.json` rules.                                                |
-| **One-Call End-to-End Store Audit**             | `asc_get_app_audit` checks App Info, Categories, Versions, `buildBundles` (`minimumOsVersion` floor regressions like `26.5 > 15.0`), export compliance, `MISSING_METADATA` IAPs, TestFlight placeholder copy, hidden stale demo credentials, Accessibility labels, and live metadata lint in a single read-only call.                                                              |
-| **Security-First Architecture**                 | Dual-layer `ASC_READ_ONLY=1` (omits write tools **and** blocks non-GET in HTTP client before JWT signing), zero dual-mode tools, recursive secret redaction (`demoAccountPassword`, PEMs, JWTs, headers), `redirect: "manual"`, no automatic retries on `POST`/`PATCH`/`DELETE`, strict JSON boolean `confirm: true` + `reason`, and append-only `0600` JSONL write audit logging. |
-| **Indirect Prompt-Injection Defense**           | App Store customer reviews (`asc_list_customer_reviews`) are wrapped in an explicit `untrustedExternalContent` envelope separating untrusted user text from agent instructions.                                                                                                                                                                                                    |
-| **Full Official Apple OpenAPI v4.6.1 Coverage** | Curated high-signal tools **plus** a spec-validated OpenAPI escape hatch (`asc_api_search`, `asc_api_describe`, `asc_api_get`, `asc_api_mutate`) indexing **1,342 official Apple endpoints** (including API 4.1 `buildBundles`, 4.4.1 `inAppPurchaseVersions`, and 4.5.1 `appAssetLibraries`).                                                                                     |
-| **100% Official Apple REST API**                | Zero private `/iris/` web scraping, zero headless browsers, zero telemetry. Portal-only Apple surfaces are bridged cleanly via deep links (`asc_get_portal_action_links`) and reply drafts (`asc_prepare_resolution_reply`).                                                                                                                                                       |
-| **First-Class MCP Primitives**                  | Ships with **69 annotated tools** (32 read-only + 37 policy-guarded write tools across 10 toolsets), **2 MCP Resources** (`asc://policy/guidelines`, `asc://spec/info`), **5 reusable MCP Prompts** (slash commands), and real `notifications/progress` streaming during build polling, uploads, and batch localization sync.                                                      |
+| Capability                                        | What You Get                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Apple Review Policy & ASO Linter**              | Offline + live lint rules for **Guideline 5.2.5** (Apple trademarks in Name/Subtitle), **Guideline 5.2.1** (competitor keywords), **Guideline 2.3.7** (multilingual prices/`free`/`trial`/`no subscription` outside Description), character limits (`30/30/100/170/4000`), duplicate keywords, and custom `.asc-policy.json` rules.                                                                  |
+| **One-Call End-to-End Store Audit**               | `asc_get_app_audit` checks App Info, Categories, Versions, `buildBundles` (`minimumOsVersion` regressions like `26.5 > 15.0`), export compliance, `MISSING_METADATA` IAPs, TestFlight placeholder copy, hidden stale demo credentials, Accessibility labels, and live metadata lint in a single read-only call.                                                                                      |
+| **Defense-in-Depth Write Safety**                 | Dual-layer `ASC_READ_ONLY=1` (omits all 37 write tools **and** blocks non-GET/PUT in `AscHttpClient` before JWT signing), zero dual-mode tools, recursive secret redaction (`demoAccountPassword`, PEMs, JWTs, headers), `redirect: "manual"`, zero auto-retries on writes, strict JSON boolean `confirm: true` + `reason`, secondary irreversible acks, and append-only `0600` JSONL audit logging. |
+| **Fail-Stop Launch Cutover**                      | `asc_execute_launch_cutover` verifies `PENDING_DEVELOPER_RELEASE` and approved IAPs, optionally enables Family Sharing and replaces App Price Schedules, verifies the live price against Apple, and **halts before releasing** if any check fails.                                                                                                                                                   |
+| **Indirect Prompt-Injection Defense**             | App Store customer reviews (`asc_list_customer_reviews`) are wrapped in an explicit `untrustedExternalContent` envelope separating external user text from agent instructions.                                                                                                                                                                                                                       |
+| **Pure-JS Media & API 4.1 Build Uploader**        | Zero native addons: parses PNG/JPEG headers locally to reject alpha channels before upload, validates MP4/MOV 15–30s durations, streams MD5+SHA-256 chunked `PUT` uploads for `.ipa`/`.pkg` builds (API 4.1), screenshots, previews, and IAP review screenshots with `notifications/progress`.                                                                                                       |
+| **Full Official Apple OpenAPI v4.6.1 Coverage**   | **69 curated tools** across 10 modular toolsets (37 loaded by default under a 40-tool budget) **plus** a spec-validated OpenAPI escape hatch (`asc_api_search`, `asc_api_describe`, `asc_api_get`, `asc_api_mutate`) indexing all **1,342 official Apple endpoints** (API 4.1 `buildBundles`, 4.4.1 `inAppPurchaseVersions`, 4.5.1 `appAssetLibraries`).                                             |
+| **100% Official Apple REST API & Zero Telemetry** | Zero undocumented web scraping, zero headless browsers, zero phone-home analytics. Portal-only Apple surfaces are bridged cleanly via deep links (`asc_get_portal_action_links`) and reply drafts (`asc_prepare_resolution_reply`).                                                                                                                                                                  |
 
 ---
 
@@ -29,28 +31,28 @@ Built for iOS, macOS, tvOS, and visionOS developers who want AI assistants (Anti
 
 ### 1. Create an App Store Connect API Key
 
-Go to **App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys**, generate an API key (`.p8`), and tighten its file permissions:
+Generate a Team API Key (`.p8`) in **App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys**, then restrict its file permissions:
 
 ```bash
 chmod 600 ~/path/to/AuthKey_XXXXXXXXXX.p8
 ```
 
-> **Tip (Principle of Least Privilege):** If you only want audits and diagnostics, start with `ASC_READ_ONLY=1` and a lower-privilege role. Release management, pricing, and App Review submission require **App Manager** or **Admin**; Sales/Finance reports require **Finance**, **Sales**, or **Admin** plus `ASC_VENDOR_NUMBER`.
+> **Principle of Least Privilege:** Start with `ASC_READ_ONLY=1` for daily audits. Release control, pricing, and App Review submissions require an **App Manager** or **Admin** key; Sales/Finance reports require **Finance**, **Sales**, or **Admin** plus `ASC_VENDOR_NUMBER`.
 
-### 2. Run the Interactive Setup Wizard & Doctor
+### 2. Verify Setup with `init` & `doctor`
 
 ```bash
 # Guided setup: validates your .p8 key, checks chmod 600, and prints client JSON
 npx -y @gaurav-kr-pandey/appstore-connect-mcp init
 
-# Verify ES256 JWT signing and live Apple API connectivity (read-only)
+# Read-only health check: verifies ES256 JWT signing and live Apple API access
 npx -y @gaurav-kr-pandey/appstore-connect-mcp doctor
 ```
 
 ### 3. Add to Your MCP Client
 
 <details open>
-<summary><strong>Antigravity / Claude Desktop / Cursor / Windsurf (<code>mcp.json</code>)</strong></summary>
+<summary><strong>Antigravity / Cursor / Windsurf / Claude Desktop (<code>mcp.json</code> / <code>claude_desktop_config.json</code>)</strong></summary>
 
 ```json
 {
@@ -87,6 +89,29 @@ claude mcp add appstore-connect \
 </details>
 
 <details>
+<summary><strong>VS Code / GitHub Copilot (<code>.vscode/mcp.json</code>)</strong></summary>
+
+```json
+{
+  "servers": {
+    "appstore-connect": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"],
+      "env": {
+        "ASC_ISSUER_ID": "${input:ascIssuerId}",
+        "ASC_KEY_ID": "${input:ascKeyId}",
+        "ASC_PRIVATE_KEY_PATH": "~/path/to/AuthKey_XXXXXXXXXX.p8",
+        "ASC_READ_ONLY": "1"
+      }
+    }
+  }
+}
+```
+
+</details>
+
+<details>
 <summary><strong>OpenAI Codex CLI (<code>~/.codex/config.toml</code>)</strong></summary>
 
 ```toml
@@ -103,15 +128,25 @@ ASC_READ_ONLY = "1"
 
 </details>
 
-> **Want to enable write workflows?** Remove `"ASC_READ_ONLY": "1"` (or set `"ASC_READ_ONLY": "0"`). Every write tool supports `dryRun: true` previews, requires strict JSON boolean `confirm: true` + a non-empty `reason` logged to `~/.appstore/asc-mcp-audit.jsonl`, and enforces explicit secondary acknowledgements (`acknowledgeIrreversible`, `acknowledgeReplacesAll`, `acknowledgeWithdrawsReview`) on high-impact operations.
+> **Enabling write workflows:** Remove `"ASC_READ_ONLY": "1"` (or set `"ASC_READ_ONLY": "0"`). Every write tool supports `dryRun: true` previews, requires strict JSON boolean `confirm: true` + a non-empty `reason` logged to `~/.appstore/asc-mcp-audit.jsonl`, and enforces explicit secondary acknowledgements (`acknowledgeIrreversible`, `acknowledgeReplacesAll`, `acknowledgeWithdrawsReview`) on high-impact mutations.
 
 ---
 
-## Toolsets & Tool Catalog
+## Try These Prompts Immediately
 
-To keep your LLM's context window fast and clean, all **69 tools** (zero dual-mode tools) are organized into **10 modular toolsets**. By default, `ASC_TOOLSETS` enables `audit,apps,versions,testflight,reviews,api` (**37 tools**, staying under a 40-tool context budget). Set `ASC_TOOLSETS=all` for all **69 tools**, or `ASC_READ_ONLY=1` to strictly expose only the **32 read-only tools**.
+- _"Run `asc_get_app_audit` on my app and list any Guideline 5.2.5 / 2.3.7, `minimumOsVersion`, IAP, or TestFlight blockers."_
+- _"Lint my local `locales.json` with `asc_lint_metadata` before syncing anything to App Store Connect."_ _(Works offline without credentials!)_
+- _"Preview a `dryRun` sync of `locales.json` onto my next editable version using `asc_sync_version_localizations`."_
+- _"Prepare a fail-stop `dryRun` launch cutover plan with `asc_execute_launch_cutover` before we flip pricing and release live."_
+- _"Triage our latest 1–3 star customer reviews safely with `asc_list_customer_reviews` and draft calm developer replies."_
 
-| Toolset      | Default | Read-Only Tools                                                                                                                                                                            | Guarded Write Tools (`confirm: true` + `reason`)                                                                                                                                                                                                                        |
+---
+
+## Toolsets & Tool Catalog (69 Tools, Zero Dual-Mode Tools)
+
+By default, `ASC_TOOLSETS` enables `audit,apps,versions,testflight,reviews,api` (**37 tools**, keeping your LLM's context window fast and under 40 tools). Set `ASC_TOOLSETS=all` for all **69 tools**, or `ASC_READ_ONLY=1` to strictly expose only the **32 read-only tools**.
+
+| Toolset      | Default | Read-Only Tools (`readOnlyHint: true`)                                                                                                                                                     | Guarded Write Tools (`confirm: true` + `reason`)                                                                                                                                                                                                                        |
 | ------------ | :-----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `audit`      |   Yes   | `asc_doctor`, `asc_lint_metadata`, `asc_get_app_audit`, `asc_diff_local_metadata`                                                                                                          | —                                                                                                                                                                                                                                                                       |
 | `apps`       |   Yes   | `asc_list_apps`, `asc_get_aso_catalog`                                                                                                                                                     | `asc_update_app_info`, `asc_update_app_tag_visibility`                                                                                                                                                                                                                  |
@@ -119,7 +154,7 @@ To keep your LLM's context window fast and clean, all **69 tools** (zero dual-mo
 | `testflight` |   Yes   | `asc_list_builds`, `asc_wait_for_build`, `asc_get_testflight_config`, `asc_get_encryption_declarations`                                                                                    | `asc_upload_build` _(API 4.1)_, `asc_update_testflight_metadata`, `asc_upsert_beta_group`, `asc_add_beta_tester`, `asc_remove_beta_tester`, `asc_assign_build_to_beta_group`, `asc_expire_build`                                                                        |
 | `reviews`    |   Yes   | `asc_list_review_submissions`, `asc_get_portal_action_links`, `asc_prepare_resolution_reply`                                                                                               | `asc_create_and_submit_review` _(FR-03.6 gate)_, `asc_cancel_review_submission`, `asc_release_version`, `asc_set_phased_release`, `asc_execute_launch_cutover` _(fail-stop)_                                                                                            |
 | `api`        |   Yes   | `asc_api_search`, `asc_api_describe`, `asc_api_get`                                                                                                                                        | `asc_api_mutate`                                                                                                                                                                                                                                                        |
-| `media`      | Opt-in  | `asc_list_media`, `asc_get_asset_specs`                                                                                                                                                    | `asc_upload_media_asset` _(opaque RGB/MP4 validation)_, `asc_replace_media_slot`, `asc_reorder_media`, `asc_delete_media_asset`, `asc_set_preview_poster_frame`                                                                                                         |
+| `media`      | Opt-in  | `asc_list_media`, `asc_get_asset_specs`                                                                                                                                                    | `asc_upload_media_asset` _(opaque RGB/MP4 check)_, `asc_replace_media_slot`, `asc_reorder_media`, `asc_delete_media_asset`, `asc_set_preview_poster_frame`                                                                                                              |
 | `iap`        | Opt-in  | `asc_list_iaps`, `asc_diagnose_iap_readiness`, `asc_list_iap_price_points`, `asc_list_promoted_iaps`                                                                                       | `asc_create_iap`, `asc_update_iap`, `asc_upsert_iap_localization`, `asc_set_iap_availability`, `asc_set_iap_price_schedule`, `asc_upload_iap_review_screenshot`, `asc_enable_iap_family_sharing` _(irreversible)_, `asc_upsert_promoted_iap`, `asc_delete_promoted_iap` |
 | `pricing`    | Opt-in  | `asc_get_pricing_and_availability`, `asc_list_app_price_points`                                                                                                                            | `asc_update_app_price_schedule` _(whole replace)_                                                                                                                                                                                                                       |
 | `growth`     | Opt-in  | `asc_list_customer_reviews` _(UGC-isolated)_, `asc_get_sales_report`, `asc_get_finance_report`, `asc_get_analytics_summary`, `asc_list_accessibility_declarations`, `asc_list_nominations` | `asc_reply_customer_review`, `asc_update_accessibility_declaration`, `asc_upsert_nomination`                                                                                                                                                                            |
@@ -130,17 +165,13 @@ To keep your LLM's context window fast and clean, all **69 tools** (zero dual-mo
   - `asc://policy/guidelines` — Active Apple App Review Policy guardrails (`5.2.5`, `5.2.1`, `2.3.7`, `3.1.1`), field limits, and loaded `.asc-policy.json`
   - `asc://spec/info` — Bundled Apple OpenAPI spec version (`v4.6.1`, 1,342 ops), active toolsets, and Apple API deprecation advisories (including early-2027 legacy IAP v1 deprecation)
 - **Prompts (Slash Commands)**
-  - `pre-release-audit` — Complete pre-submission compliance, build, IAP, and TestFlight audit
-  - `aso-localization-review` — Multi-locale ASO keyword/char-budget & Guideline audit
-  - `launch-cutover-plan` — Dry-run cutover checklist for coordinated pricing, Family Sharing, and manual release
-  - `customer-review-triage` — Prompt-injection-safe customer review clustering and reply drafting
-  - `rejection-triage` — Rejected submission inspection, pre-submission diagnostics, and Resolution Center reply drafting
+  - `pre-release-audit` · `aso-localization-review` · `launch-cutover-plan` · `customer-review-triage` · `rejection-triage`
 
 ---
 
 ## Project Policy Guardrails (`.asc-policy.json`)
 
-Drop an optional `.asc-policy.json` in your app repository (or point `ASC_POLICY_CONFIG_PATH` to it) to enforce app-specific App Review and compatibility guardrails:
+Drop an optional `.asc-policy.json` in your app repository (or set `ASC_POLICY_CONFIG_PATH`) to enforce app-specific App Review and OS compatibility guardrails:
 
 ```json
 {
@@ -158,35 +189,30 @@ Drop an optional `.asc-policy.json` in your app repository (or point `ASC_POLICY
 }
 ```
 
-Offline linting works immediately without Apple credentials:
-
-> _"Lint my `locales.json` file with `asc_lint_metadata` before I upload anything to App Store Connect."_
-
 ---
 
 ## Security & Trust Architecture
 
-Full details live in [SECURITY.md](SECURITY.md). Key invariants enforced by automated tests:
+Full threat model and disclosure policy: [SECURITY.md](SECURITY.md).
 
-1. **Local-Only ES256 Signing:** Uses `jose` WebCrypto locally. Tokens expire after 15 minutes and auto-refresh at 12 minutes; private keys and JWTs are never logged or returned to LLMs.
-2. **Dual-Layer Read-Only Mode (`ASC_READ_ONLY=1`):** Layer 1 omits every write tool at MCP registration; Layer 2 rejects non-GET requests inside `AscHttpClient` with `403 READ_ONLY_MODE` before signing a JWT or invoking `fetch`.
-3. **Zero Dual-Mode Tools:** Every tool declares exact MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) with a startup invariant asserting `isWrite === !annotations.readOnlyHint`.
-4. **No Retry on Writes:** Transient `429`/`5xx`/network errors retry **only** on `GET`. `POST`/`PATCH`/`DELETE` never auto-retry to prevent duplicate submissions or double price schedules.
-5. **Redirect & Cursor Hardening:** All authenticated requests use `redirect: "manual"` (blocking `3xx` Bearer leaks), and pagination cursors are origin-validated strictly against `api.appstoreconnect.apple.com`.
-6. **Recursive Secret Redaction:** Automatically redacts `demoAccountPassword`, `secret`, PEM blocks, JWT triples, and `Authorization` headers across all tool responses, errors, and JSONL audit entries.
-7. **Zero Telemetry:** No analytics, crash reporters, or third-party outbound hosts — only `https://api.appstoreconnect.apple.com` (plus Apple presigned report download URLs without ASC Bearer headers).
+- **Local-Only ES256 Signing:** `jose` WebCrypto locally; 15-min token TTL, 12-min proactive refresh; `.p8` key never leaves your host.
+- **Dual-Layer Read-Only Mode (`ASC_READ_ONLY=1`):** Omits all 37 write tools at registration **and** throws `403 READ_ONLY_MODE` in `AscHttpClient` before JWT signing or network I/O.
+- **Strict STDIO Transport Hygiene:** Zero `console.log()` in server runtime (enforced by Biome `noConsole`); `stdout` carries MCP JSON-RPC frames exclusively and all diagnostics go to `stderr`.
+- **No Auto-Retries on Writes:** `429`/`5xx`/network retries run strictly on `GET`; `POST`/`PATCH`/`DELETE`/`PUT` never auto-retry.
+- **No Redirect Leaks & Origin-Pinned Cursors:** `redirect: "manual"` on all requests; pagination cursors validated strictly against `https://api.appstoreconnect.apple.com`.
+- **Official MCP Registry & npm Provenance:** Ships a validated [`server.json`](server.json) manifest (`io.github.gaurav-kr-pandey/appstore-connect-mcp`) and publishes to npm via GitHub Actions OIDC `--provenance`.
 
 ---
 
 ## Apple API Limitations (Transparent Portal Bridge)
 
-Apple does not expose several App Store Connect web portal workflows in its public REST API. Rather than using brittle, ToS-violating private `/iris/` web scraping, this server reports these honestly and gives you exact deep links via `asc_get_portal_action_links`:
+Apple does not expose several web-portal workflows via its public REST API. Rather than using ToS-violating web scraping, this server reports them honestly and provides exact deep links via `asc_get_portal_action_links`:
 
 | Surface                                       | Apple Public API? | How This MCP Helps                                                                                                    |
 | --------------------------------------------- | :---------------: | --------------------------------------------------------------------------------------------------------------------- |
 | App Review Resolution Center messages/replies |        No         | `asc_list_review_submissions` + `asc_prepare_resolution_reply` drafts your reply and returns the exact submission URL |
-| App Privacy Nutrition Label Publish State     |        No         | Highlighted in `asc_get_app_audit` with direct link to `/distribution/privacy`                                        |
-| Agreements, Tax, and Banking                  |        No         | Highlighted in `asc_get_app_audit` with direct link to `/business`                                                    |
+| App Privacy Nutrition Label Publish State     |        No         | Flagged in `asc_get_app_audit` with direct link to `/distribution/privacy`                                            |
+| Agreements, Tax, and Banking                  |        No         | Flagged in `asc_get_app_audit` with direct link to `/business`                                                        |
 | Analytics Campaign Links                      |        No         | Direct link to Analytics Sources in `asc_get_portal_action_links`                                                     |
 | Expedited App Review Requests                 |        No         | Direct link to Apple's Expedited Review form                                                                          |
 
@@ -194,48 +220,50 @@ Apple does not expose several App Store Connect web portal workflows in its publ
 
 ## Environment Variables
 
-See [.env.example](.env.example) for a complete template:
+See [.env.example](.env.example) for a full template:
 
-| Variable                 |    Required     | Default                                      | Description                                                  |
-| ------------------------ | :-------------: | -------------------------------------------- | ------------------------------------------------------------ |
-| `ASC_ISSUER_ID`          |  For live API   | —                                            | App Store Connect API Issuer UUID                            |
-| `ASC_KEY_ID`             |  For live API   | —                                            | 10-character Key ID                                          |
-| `ASC_PRIVATE_KEY_PATH`   | One of path/key | —                                            | Path to `.p8` file (`~` supported; `chmod 600` recommended)  |
-| `ASC_PRIVATE_KEY`        | One of path/key | —                                            | Raw PKCS#8 PEM or Base64-encoded PEM (for CI/containers)     |
-| `ASC_READ_ONLY`          |       No        | `0`                                          | Set `1` to enforce dual-layer read-only mode                 |
-| `ASC_TOOLSETS`           |       No        | `audit,apps,versions,testflight,reviews,api` | Comma-separated toolsets or `all`                            |
-| `ASC_DEFAULT_APP_ID`     |       No        | —                                            | Default numeric App ID so you don't repeat it                |
-| `ASC_VENDOR_NUMBER`      |       No        | —                                            | Numeric Apple Vendor Number (only for Sales/Finance reports) |
-| `ASC_POLICY_CONFIG_PATH` |       No        | `./.asc-policy.json`                         | Custom path to `.asc-policy.json`                            |
-| `ASC_MAX_RESPONSE_CHARS` |       No        | `80000`                                      | Page-boundary response budget for paginated reads            |
-| `ASC_AUDIT_LOG_PATH`     |       No        | `~/.appstore/asc-mcp-audit.jsonl`            | Append-only JSONL write audit log (`0600`)                   |
-| `ASC_DEBUG`              |       No        | `0`                                          | Set `1` for redacted diagnostic logs on `stderr` only        |
+| Variable                 |    Required     | Default                                      | Description                                                 |
+| ------------------------ | :-------------: | -------------------------------------------- | ----------------------------------------------------------- |
+| `ASC_ISSUER_ID`          |  For live API   | —                                            | App Store Connect API Issuer UUID                           |
+| `ASC_KEY_ID`             |  For live API   | —                                            | 10-character Key ID                                         |
+| `ASC_PRIVATE_KEY_PATH`   | One of path/key | —                                            | Path to `.p8` file (`~` supported; `chmod 600` recommended) |
+| `ASC_PRIVATE_KEY`        | One of path/key | —                                            | Raw PKCS#8 PEM or Base64-encoded PEM (for CI/containers)    |
+| `ASC_READ_ONLY`          |       No        | `0`                                          | Set `1` to enforce dual-layer read-only mode                |
+| `ASC_TOOLSETS`           |       No        | `audit,apps,versions,testflight,reviews,api` | Comma-separated toolsets or `all`                           |
+| `ASC_DEFAULT_APP_ID`     |       No        | —                                            | Default numeric App ID                                      |
+| `ASC_VENDOR_NUMBER`      |       No        | —                                            | Numeric Apple Vendor Number (Sales/Finance reports only)    |
+| `ASC_POLICY_CONFIG_PATH` |       No        | `./.asc-policy.json`                         | Custom path to `.asc-policy.json`                           |
+| `ASC_MAX_RESPONSE_CHARS` |       No        | `80000`                                      | Page-boundary response budget for paginated reads           |
+| `ASC_AUDIT_LOG_PATH`     |       No        | `~/.appstore/asc-mcp-audit.jsonl`            | Append-only JSONL write audit log (`0600`)                  |
+| `ASC_DEBUG`              |       No        | `0`                                          | Set `1` for redacted diagnostic logs on `stderr` only       |
 
 ---
 
-## Development & Verification
+## Development, Testing & MCP Inspector
 
 ```bash
 git clone https://github.com/gaurav-kr-pandey/appstore-connect-mcp.git
 cd appstore-connect-mcp
 npm install
 
-# Full verification gate (Biome lint, TypeScript strict, OpenAPI index, server.json, PII hygiene, build, Vitest + STDIO E2E)
+# Full verification gate (Biome lint, TypeScript strict, OpenAPI index, server.json, PII/git hygiene, build, Vitest + STDIO E2E)
 npm run verify
 
-# Test coverage report
+# Coverage report
 npm run test:coverage
+
+# Inspect tools, resources, and prompts interactively via Official MCP Inspector
+npx @modelcontextprotocol/inspector node dist/index.js
 
 # Refresh Apple's official OpenAPI spec index when Apple ships a new API release
 npm run update:openapi
 ```
 
-## Roadmap
+---
 
-- **Phase 1 (`v0.1.0` — Complete):** Security-hardened foundation, 32 read-only tools + guarded OpenAPI v4.6.1 escape hatch (1,342 ops), Apple Review Policy & ASO Linter, one-call End-to-End Store Audit, MCP Resources & Prompts, `init`/`doctor` CLI, full STDIO E2E tests.
-- **Phase 2 & 3 (`v0.2.0` — Current):** Full **69-tool** ship-loop implementation across all 10 toolsets: policy-guarded multi-locale sync, pure-JS PNG/JPEG alpha & MP4 duration validator, streaming chunked uploader (API 4.1 `.ipa`/`.pkg` build uploads, atomic media slot replacement, IAP review screenshots), API 4.4.1 IAP version submission bundling, `FR-03.6` Pre-Submission Policy Gate, and fail-stop Launch Cutover orchestrator.
-- **Phase 4 (`v1.0.0` — Next):** Public GitHub launch, npm OIDC `--provenance` publish, Official MCP Registry (`io.github.gaurav-kr-pandey/appstore-connect-mcp`) & Glama listing, plus native API 4.5.1 App Asset Library placement helpers.
+## License, Attribution & Trademarks
 
-## License
-
-MIT — see [LICENSE](LICENSE).
+- **Code License:** Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE).
+- **Mandatory Attribution:** All redistributions and derivative works must retain [LICENSE](LICENSE) and [NOTICE](NOTICE) in compliance with Apache-2.0 Section 4.
+- **Trademarks & Forks:** This license does not grant trademark or brand rights — see [TRADEMARK.md](TRADEMARK.md). Forks must choose a distinct project/package name and must not imply affiliation with the original author.
+- **Apple Notice:** Apple, App Store, App Store Connect, TestFlight, Mac, macOS, iOS, iPadOS, tvOS, visionOS, and StoreKit are trademarks of Apple Inc. This project is an independent open-source tool and is not affiliated with or endorsed by Apple Inc.

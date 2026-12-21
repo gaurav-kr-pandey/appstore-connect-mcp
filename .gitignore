@@ -3,16 +3,23 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+*.tgz
 
 # Secrets & local configs (NEVER commit)
 .env
 .env.*
 !.env.example
+.npmrc
 *.p8
+*.p12
 *.pem
 *.key
+*.cer
+*.mobileprovision
 .asc-policy.json
 *.jsonl
+mcp.json
+claude_desktop_config.json
 
 # Downloaded Apple OpenAPI spec archive (only generated schema-index.json is committed)
 spec/openapi.oas.json
