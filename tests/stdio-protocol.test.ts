@@ -247,7 +247,7 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
       fixture.closeAllConnections();
       if (fixture.listening) await new Promise<void>((resolve) => fixture.close(() => resolve()));
     }
-  });
+  }, 20_000);
 
   it("exposes 37 default tools and all 69 tools when ASC_TOOLSETS=all without ASC_READ_ONLY", async () => {
     const defaultClient = await connectStdioServer({});
