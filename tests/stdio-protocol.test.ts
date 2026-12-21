@@ -1,12 +1,17 @@
+import { generateKeyPairSync } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_ENTRY = resolve(ROOT, "dist/index.js");
+// These cases spawn one or more Node processes; leave headroom when CI is busy.
+vi.setConfig({ testTimeout: 20_000 });
 
 const activeClients: Client[] = [];
 
@@ -123,6 +128,127 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
     expect(searchRes.isError).toBeFalsy();
     const searchJson = searchRes.structuredContent as { count: number };
     expect(searchJson.count).toBeGreaterThan(0);
+  });
+
+  it("keeps a rejected macOS release distinct from a valid TestFlight build", async () => {
+    const appId = "1234567890";
+    const requests: Array<{ method?: string; path: string; platform: string | null }> = [];
+    const fixture = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      const { pathname } = url;
+      requests.push({
+        method: req.method,
+        path: pathname,
+        platform: url.searchParams.get("filter[preReleaseVersion.platform]"),
+      });
+      res.setHeader("Content-Type", "application/json");
+      if (req.method !== "GET" || !req.headers.authorization?.startsWith("Bearer ")) {
+        res
+          .writeHead(401)
+          .end(JSON.stringify({ errors: [{ status: "401", code: "UNAUTHORIZED" }] }));
+        return;
+      }
+      if (pathname.endsWith("/accessibilityDeclarations")) {
+        res.writeHead(403).end(JSON.stringify({ errors: [{ status: "403", code: "FORBIDDEN" }] }));
+        return;
+      }
+
+      let data: unknown = [];
+      if (pathname === `/v1/apps/${appId}`) {
+        data = {
+          type: "apps",
+          id: appId,
+          attributes: { name: "Demo Recorder", bundleId: "com.example.recorder" },
+        };
+      } else if (pathname.endsWith("/appStoreVersions")) {
+        data = [
+          {
+            type: "appStoreVersions",
+            id: "version-fixture",
+            attributes: {
+              versionString: "2.0.0",
+              platform: "MAC_OS",
+              appVersionState: "REJECTED",
+              releaseType: "MANUAL",
+            },
+          },
+        ];
+      } else if (pathname === "/v1/builds") {
+        data = [
+          {
+            type: "builds",
+            id: "build-fixture",
+            attributes: {
+              version: "200",
+              processingState: "VALID",
+              usesNonExemptEncryption: false,
+            },
+          },
+        ];
+      } else if (pathname.endsWith("/reviewSubmissions")) {
+        data = [
+          {
+            type: "reviewSubmissions",
+            id: "review-fixture",
+            attributes: { state: "UNRESOLVED_ISSUES" },
+          },
+        ];
+      }
+      res.end(JSON.stringify({ data }));
+    });
+
+    try {
+      fixture.listen(0, "127.0.0.1");
+      await once(fixture, "listening");
+      const address = fixture.address();
+      if (!address || typeof address === "string") throw new Error("Expected a fixture TCP port");
+      const { privateKey } = generateKeyPairSync("ec", {
+        namedCurve: "P-256",
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+      const client = await connectStdioServer({
+        ASC_READ_ONLY: "1",
+        ASC_BASE_URL: `http://127.0.0.1:${address.port}`,
+        ASC_ISSUER_ID: "00000000-0000-0000-0000-000000000000",
+        ASC_KEY_ID: "TESTKEY123",
+        ASC_PRIVATE_KEY: privateKey,
+      });
+      const audit = await client.callTool({
+        name: "asc_get_app_audit",
+        arguments: { appId, platform: "MAC_OS" },
+      });
+      expect(audit.isError).toBeFalsy();
+      expect(audit.structuredContent).toMatchObject({
+        latestVersion: { state: "REJECTED", platform: "MAC_OS" },
+        latestBuild: { processingState: "VALID" },
+        latestReviewSubmission: { state: "UNRESOLVED_ISSUES" },
+        unavailableSections: ["Accessibility"],
+        accessibilityDeclarationCount: null,
+        findings: expect.arrayContaining([
+          expect.objectContaining({ severity: "action_needed", area: "App Review" }),
+          expect.objectContaining({
+            severity: "warning",
+            area: "Accessibility",
+            message: expect.stringContaining("unverified"),
+          }),
+        ]),
+      });
+      const builds = await client.callTool({
+        name: "asc_list_builds",
+        arguments: { appId, processingState: "VALID" },
+      });
+      expect(builds.isError).toBeFalsy();
+      expect(builds.structuredContent).toMatchObject({
+        count: 1,
+        builds: [{ processingState: "VALID" }],
+      });
+      expect(requests).toContainEqual({ method: "GET", path: "/v1/builds", platform: "MAC_OS" });
+      expect(requests.every(({ method }) => method === "GET")).toBe(true);
+    } finally {
+      fixture.closeAllConnections();
+      if (fixture.listening) await new Promise<void>((resolve) => fixture.close(() => resolve()));
+    }
   });
 
   it("exposes 37 default tools and all 69 tools when ASC_TOOLSETS=all without ASC_READ_ONLY", async () => {

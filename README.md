@@ -200,7 +200,7 @@ Full threat model and disclosure policy: [SECURITY.md](SECURITY.md).
 - **Strict STDIO Transport Hygiene:** Zero `console.log()` in server runtime (enforced by Biome `noConsole`); `stdout` carries MCP JSON-RPC frames exclusively and all diagnostics go to `stderr`.
 - **No Auto-Retries on Writes:** `429`/`5xx`/network retries run strictly on `GET`; `POST`/`PATCH`/`DELETE`/`PUT` never auto-retry.
 - **No Redirect Leaks & Origin-Pinned Cursors:** `redirect: "manual"` on all requests; pagination cursors validated strictly against `https://api.appstoreconnect.apple.com`.
-- **Official MCP Registry & npm Provenance:** Ships a validated [`server.json`](server.json) manifest (`io.github.gaurav-kr-pandey/appstore-connect-mcp`) and publishes to npm via GitHub Actions OIDC `--provenance`.
+- **Official MCP Registry & npm Provenance:** Ships a validated [`server.json`](server.json) manifest (`io.github.gaurav-kr-pandey/appstore-connect-mcp`) and uses GitHub Actions Trusted Publishing for npm. The Official MCP Registry listing is managed separately.
 
 ---
 

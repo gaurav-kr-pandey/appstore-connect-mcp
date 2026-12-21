@@ -298,6 +298,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
           }),
           client.get<JsonApiDocument<JsonApiResource[]>>("/v1/builds", {
             "filter[app]": appId,
+            "filter[preReleaseVersion.platform]": requestedPlatform,
             include: "preReleaseVersion,buildBetaDetail,buildBundles",
             sort: "-uploadedDate",
             limit: 5,
@@ -343,6 +344,30 @@ export function createAuditTools(): RegisteredToolSpec[] {
         const app = appRes.value.data;
         const findings: AuditFinding[] = [];
 
+        const sectionResults = [
+          ["App Info", infosRes],
+          ["App Store versions", versionsRes],
+          ["Builds", buildsRes],
+          ["In-app purchases", iapsRes],
+          ["Review submissions", subsRes],
+          ["Pricing", priceRes],
+          ["Availability", availRes],
+          ["Accessibility", accRes],
+          ["TestFlight localizations", betaLocRes],
+          ["TestFlight review details", betaReviewRes],
+          ["TestFlight groups", betaGroupsRes],
+        ] as const;
+        const unavailableSections = sectionResults
+          .filter(([, result]) => result.status === "rejected")
+          .map(([section]) => section);
+        for (const section of unavailableSections) {
+          findings.push({
+            severity: "warning",
+            area: section,
+            message: "Could not read this section from App Store Connect; its state is unverified.",
+          });
+        }
+
         // 1. App Info & Localizations
         const appInfoDocs =
           infosRes.status === "fulfilled" && Array.isArray(infosRes.value.data)
@@ -367,7 +392,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
               | null
               | undefined
           )?.id ?? null;
-        if (!secondaryCat) {
+        if (infosRes.status === "fulfilled" && !secondaryCat) {
           findings.push({
             severity: "warning",
             area: "App Info",
@@ -395,12 +420,21 @@ export function createAuditTools(): RegisteredToolSpec[] {
           ctx.policy.requireManualReleaseBeforePriceCutover &&
           latestVersion &&
           latestReleaseType !== "MANUAL" &&
-          latestVersionState !== "READY_FOR_SALE"
+          latestVersionState !== "READY_FOR_SALE" &&
+          latestVersionState !== "READY_FOR_DISTRIBUTION"
         ) {
           findings.push({
             severity: "action_needed",
             area: "Release Control",
             message: `Inflight version ${String(latestVersion.attributes?.versionString)} has releaseType='${latestReleaseType}' (policy requires MANUAL before price cutover).`,
+          });
+        }
+
+        if (["REJECTED", "METADATA_REJECTED", "INVALID_BINARY"].includes(latestVersionState)) {
+          findings.push({
+            severity: "action_needed",
+            area: "App Review",
+            message: `Version ${String(latestVersion?.attributes?.versionString)} is ${latestVersionState}. Check the reviewer message in App Store Connect; TestFlight readiness does not clear this state.`,
           });
         }
 
@@ -584,7 +618,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
           accRes.status === "fulfilled" && Array.isArray(accRes.value.data)
             ? accRes.value.data
             : [];
-        if (accDecls.length === 0) {
+        if (accRes.status === "fulfilled" && accDecls.length === 0) {
           findings.push({
             severity: "warning",
             area: "Accessibility",
@@ -637,7 +671,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
         const warnCount = findings.filter((f) => f.severity === "warning").length;
 
         return okResult(
-          `App Store Connect Audit for '${String(app?.attributes?.name ?? appId)}' (${String(app?.attributes?.bundleId ?? "")}): ${actionCount} action(s) needed, ${warnCount} warning(s).`,
+          `App Store Connect Audit for '${String(app?.attributes?.name ?? appId)}' (${String(app?.attributes?.bundleId ?? "")}): ${actionCount} action(s) needed, ${warnCount} warning(s).${unavailableSections.length ? ` Partial audit: ${unavailableSections.length} section(s) unavailable.` : ""}`,
           {
             app: {
               id: app?.id ?? appId,
@@ -687,7 +721,8 @@ export function createAuditTools(): RegisteredToolSpec[] {
               state: i.attributes?.state,
               familySharable: i.attributes?.familySharable ?? false,
             })),
-            accessibilityDeclarationCount: accDecls.length,
+            unavailableSections,
+            accessibilityDeclarationCount: accRes.status === "fulfilled" ? accDecls.length : null,
             testFlightGroups: betaGroups,
             policyLintSummary: {
               passed: lintReport.passed,
