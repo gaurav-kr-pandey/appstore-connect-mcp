@@ -308,6 +308,12 @@ export function createMediaWriteTools(): RegisteredToolSpec[] {
           .describe("Existing screenshot/preview ID to replace in-place."),
         filePath: z.string().min(1).describe("Local path to the replacement media file."),
         allowAlpha: z.boolean().optional(),
+        deleteFirstWhenFull: z
+          .boolean()
+          .optional()
+          .describe(
+            "Required true when replacing a slot in a full set (10 screenshots or 3 previews), deleting the old slot before reserving the replacement.",
+          ),
         previewFrameTimeCode: z
           .string()
           .regex(/^\d{2}:\d{2}:\d{2}:\d{2}$/)
@@ -320,6 +326,7 @@ export function createMediaWriteTools(): RegisteredToolSpec[] {
         const displayType = String(args.displayType);
         const replaceAssetId = String(args.replaceAssetId);
         const filePath = expandHome(String(args.filePath));
+        const maxSlots = assetKind === "screenshot" ? 10 : 3;
 
         const inspection = validateLocalMedia({
           assetKind,
@@ -343,6 +350,13 @@ export function createMediaWriteTools(): RegisteredToolSpec[] {
           );
         }
 
+        const isSetAtCapacity = setInfo.existingAssetIds.length >= maxSlots;
+        if (isSetAtCapacity && args.deleteFirstWhenFull !== true) {
+          throw new Error(
+            `Set '${setInfo.setId}' (${displayType}) is already at Apple's maximum capacity (${setInfo.existingAssetIds.length}/${maxSlots} ${assetKind}s). Reserving a replacement before deleting would fail with HTTP 409. Pass deleteFirstWhenFull=true to delete '${replaceAssetId}' first, then upload and reorder into slot #${slotIndex + 1}.`,
+          );
+        }
+
         const { dryRun, result } = await runGuardedWrite({
           tool: "asc_replace_media_slot",
           method: "PATCH",
@@ -360,14 +374,56 @@ export function createMediaWriteTools(): RegisteredToolSpec[] {
             slotPosition: slotIndex + 1,
             replaceAssetId,
             newFile: basename(filePath),
+            isSetAtCapacity,
+            deleteFirst: isSetAtCapacity,
             inspection,
-            plan: [
-              "1. Upload and commit new asset, poll until COMPLETE",
-              `2. Reorder set so new asset takes slot #${slotIndex + 1}`,
-              `3. Delete old asset '${replaceAssetId}'`,
-            ],
+            plan: isSetAtCapacity
+              ? [
+                  `1. Delete old asset '${replaceAssetId}' first (set at ${setInfo.existingAssetIds.length}/${maxSlots} max capacity)`,
+                  "2. Upload and commit new asset, poll until COMPLETE",
+                  `3. Reorder set so new asset takes slot #${slotIndex + 1}`,
+                ]
+              : [
+                  "1. Upload and commit new asset, poll until COMPLETE",
+                  `2. Reorder set so new asset takes slot #${slotIndex + 1}`,
+                  `3. Delete old asset '${replaceAssetId}'`,
+                ],
           }),
           execute: async () => {
+            const resourceType = assetKind === "screenshot" ? "appScreenshots" : "appPreviews";
+            const setPath =
+              assetKind === "screenshot"
+                ? `/v1/appScreenshotSets/${setInfo.setId}/relationships/appScreenshots`
+                : `/v1/appPreviewSets/${setInfo.setId}/relationships/appPreviews`;
+
+            if (isSetAtCapacity) {
+              await client.delete(`/v1/${resourceType}/${replaceAssetId}`);
+              const uploaded = await performAtomicMediaUpload({
+                client,
+                assetKind,
+                setId: setInfo.setId,
+                filePath,
+                md5: checksums.md5,
+                fileSize: checksums.fileSize,
+                mimeType: inspection.kind === "preview" ? inspection.mimeType : undefined,
+                previewFrameTimeCode: args.previewFrameTimeCode as string | undefined,
+                progress,
+              });
+              const finalOrder = [...setInfo.existingAssetIds];
+              finalOrder[slotIndex] = uploaded.assetId;
+              await client.patch(setPath, {
+                data: finalOrder.map((id) => ({ type: resourceType, id })),
+              });
+              return {
+                setId: setInfo.setId,
+                slotPosition: slotIndex + 1,
+                replacedAssetId: replaceAssetId,
+                newAssetId: uploaded.assetId,
+                deletedFirst: true,
+                finalOrder,
+              };
+            }
+
             const uploaded = await performAtomicMediaUpload({
               client,
               assetKind,
@@ -385,21 +441,24 @@ export function createMediaWriteTools(): RegisteredToolSpec[] {
             newOrder[slotIndex] = uploaded.assetId;
             newOrder.push(replaceAssetId);
 
-            const resourceType = assetKind === "screenshot" ? "appScreenshots" : "appPreviews";
-            const setPath =
-              assetKind === "screenshot"
-                ? `/v1/appScreenshotSets/${setInfo.setId}/relationships/appScreenshots`
-                : `/v1/appPreviewSets/${setInfo.setId}/relationships/appPreviews`;
-            await client.patch(setPath, {
-              data: newOrder.map((id) => ({ type: resourceType, id })),
-            });
-            await client.delete(`/v1/${resourceType}/${replaceAssetId}`);
+            try {
+              await client.patch(setPath, {
+                data: newOrder.map((id) => ({ type: resourceType, id })),
+              });
+              await client.delete(`/v1/${resourceType}/${replaceAssetId}`);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              throw new Error(
+                `${msg} (Note: newly uploaded ${assetKind} '${uploaded.assetId}' reached COMPLETE in set '${setInfo.setId}'; recover with asc_reorder_media / asc_delete_media_asset.)`,
+              );
+            }
 
             return {
               setId: setInfo.setId,
               slotPosition: slotIndex + 1,
               replacedAssetId: replaceAssetId,
               newAssetId: uploaded.assetId,
+              deletedFirst: false,
               finalOrder: newOrder.filter((id) => id !== replaceAssetId),
             };
           },

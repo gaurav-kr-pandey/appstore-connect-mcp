@@ -25,17 +25,24 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
         const appId = resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
 
-        const [schedRes, manualRes, availRes] = await Promise.allSettled([
-          client.get<JsonApiDocument<JsonApiResource>>(`/v1/appPriceSchedules/${appId}`, {
+        const [schedRes, availRes] = await Promise.allSettled([
+          client.get<JsonApiDocument<JsonApiResource>>(`/v1/apps/${appId}/appPriceSchedule`, {
             include: "baseTerritory",
           }),
-          client.get<JsonApiDocument<JsonApiResource[]>>(
-            `/v1/appPriceSchedules/${appId}/manualPrices`,
-            { include: "appPricePoint,territory", limit: 50 },
-          ),
-          client.get<JsonApiDocument<JsonApiResource>>(`/v2/appAvailabilities/${appId}`, {
+          client.get<JsonApiDocument<JsonApiResource>>(`/v1/apps/${appId}/appAvailabilityV2`, {
             include: "territoryAvailabilities",
           }),
+        ]);
+
+        const scheduleId =
+          schedRes.status === "fulfilled" && schedRes.value.data?.id
+            ? schedRes.value.data.id
+            : appId;
+        const [manualRes] = await Promise.allSettled([
+          client.get<JsonApiDocument<JsonApiResource[]>>(
+            `/v1/appPriceSchedules/${scheduleId}/manualPrices`,
+            { include: "appPricePoint,territory", limit: 50 },
+          ),
         ]);
 
         const baseTerritory =

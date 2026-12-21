@@ -53,15 +53,33 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
             (sub.relationships?.items?.data as Array<{ id: string }> | undefined) ?? [];
           const items = itemRefs.map((ref) => {
             const it = itemMap.get(ref.id);
+            const iapVersionId =
+              (it?.relationships?.inAppPurchaseVersion?.data as { id?: string } | null | undefined)
+                ?.id ?? null;
+            const legacyIapId =
+              (it?.relationships?.inAppPurchase?.data as { id?: string } | null | undefined)?.id ??
+              null;
             return {
               id: ref.id,
               state: it?.attributes?.state ?? null,
               appStoreVersionId:
                 (it?.relationships?.appStoreVersion?.data as { id?: string } | null | undefined)
                   ?.id ?? null,
-              inAppPurchaseId:
-                (it?.relationships?.inAppPurchase?.data as { id?: string } | null | undefined)
+              inAppPurchaseVersionId: iapVersionId,
+              inAppPurchaseId: iapVersionId ?? legacyIapId,
+              subscriptionVersionId:
+                (it?.relationships?.subscriptionVersion?.data as { id?: string } | null | undefined)
                   ?.id ?? null,
+              appEventId:
+                (it?.relationships?.appEvent?.data as { id?: string } | null | undefined)?.id ??
+                null,
+              customProductPageVersionId:
+                (
+                  it?.relationships?.appCustomProductPageVersion?.data as
+                    | { id?: string }
+                    | null
+                    | undefined
+                )?.id ?? null,
             };
           });
           return {

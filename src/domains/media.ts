@@ -127,24 +127,34 @@ export function createMediaReadTools(): RegisteredToolSpec[] {
       },
       async handler(args, ctx) {
         const client = ctx.getClient();
-        const doc = await client.get<JsonApiDocument<JsonApiResource>>(
-          "/v1/appAssetLibraryReferenceData",
+        const doc = await client.get<JsonApiDocument<JsonApiResource[] | JsonApiResource>>(
+          "/v1/appAssetLibraryRefData",
         );
-        const filter = (args.placementType as string | undefined)?.toUpperCase();
-        const attrs = (doc.data?.attributes ?? {}) as Record<string, unknown>;
-        const filtered: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(attrs)) {
-          if (
-            !filter ||
-            k.toUpperCase().includes(filter) ||
-            JSON.stringify(v).toUpperCase().includes(filter)
-          ) {
-            filtered[k] = v;
-          }
-        }
+        const filter = (args.placementType as string | undefined)?.trim().toUpperCase();
+        const rows = Array.isArray(doc.data) ? doc.data : doc.data ? [doc.data] : [];
+        const referenceData = rows
+          .map((item) => {
+            const attrs = (item.attributes ?? {}) as Record<string, unknown>;
+            const filteredAttrs: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(attrs)) {
+              if (
+                !filter ||
+                k.toUpperCase().includes(filter) ||
+                JSON.stringify(v).toUpperCase().includes(filter)
+              ) {
+                filteredAttrs[k] = v;
+              }
+            }
+            return {
+              id: item.id,
+              attributes: filteredAttrs,
+            };
+          })
+          .filter((entry) => !filter || Object.keys(entry.attributes).length > 0);
+
         return okResult(
-          `Loaded Apple App Asset Library reference data${filter ? ` (filtered by '${filter}')` : ""}.`,
-          { filter: filter ?? null, referenceData: filtered },
+          `Loaded Apple App Asset Library reference data (${referenceData.length} entry/entries)${filter ? ` filtered by '${filter}'` : ""}.`,
+          { filter: filter ?? null, count: referenceData.length, referenceData },
         );
       },
     },

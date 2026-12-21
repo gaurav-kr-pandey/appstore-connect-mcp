@@ -96,6 +96,7 @@ export class AscHttpClient {
   private readonly fetchImpl: typeof fetch;
   private readonly sleepImpl: (ms: number) => Promise<void>;
   private readonly requestTimestamps: number[] = [];
+  private rateLimitChain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly tokenManager: AscTokenManager,
@@ -112,19 +113,30 @@ export class AscHttpClient {
   }
 
   private async enforceRateLimit(): Promise<void> {
-    const now = Date.now();
-    while (
-      this.requestTimestamps.length > 0 &&
-      now - (this.requestTimestamps[0] ?? 0) >= RATE_LIMIT_WINDOW_MS
-    ) {
-      this.requestTimestamps.shift();
-    }
-    if (this.requestTimestamps.length >= this.maxRequestsPerMinute) {
-      const oldest = this.requestTimestamps[0] ?? now;
-      const waitMs = Math.max(50, RATE_LIMIT_WINDOW_MS - (now - oldest) + 50);
-      await this.sleepImpl(waitMs);
-    }
-    this.requestTimestamps.push(Date.now());
+    const next = this.rateLimitChain.then(async () => {
+      const now = Date.now();
+      while (
+        this.requestTimestamps.length > 0 &&
+        now - (this.requestTimestamps[0] ?? 0) >= RATE_LIMIT_WINDOW_MS
+      ) {
+        this.requestTimestamps.shift();
+      }
+      if (this.requestTimestamps.length >= this.maxRequestsPerMinute) {
+        const oldest = this.requestTimestamps[0] ?? now;
+        const waitMs = Math.max(50, RATE_LIMIT_WINDOW_MS - (now - oldest) + 50);
+        await this.sleepImpl(waitMs);
+        const afterWait = Date.now();
+        while (
+          this.requestTimestamps.length > 0 &&
+          afterWait - (this.requestTimestamps[0] ?? 0) >= RATE_LIMIT_WINDOW_MS
+        ) {
+          this.requestTimestamps.shift();
+        }
+      }
+      this.requestTimestamps.push(Date.now());
+    });
+    this.rateLimitChain = next.catch(() => {});
+    await next;
   }
 
   private resolveApiUrl(
@@ -334,47 +346,89 @@ export class AscHttpClient {
 
   /**
    * Fetches gzipped TSV reports (/v1/salesReports, /v1/financeReports) safely,
-   * decompressing automatically and returning plain UTF-8 TSV text.
+   * decompressing automatically, retrying transient 429/5xx/network errors on GET,
+   * and returning plain UTF-8 TSV text.
    */
   async getGzippedReport(
     path: string,
     query: Record<string, string | number | boolean | undefined>,
   ): Promise<{ status: number; tsv: string; wasGzipped: boolean }> {
     const url = this.resolveApiUrl(path, query);
-    await this.enforceRateLimit();
-    const token = await this.tokenManager.getToken();
+    const maxAttempts = this.maxGetRetries;
+    let lastError: unknown;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.defaultTimeoutMs);
-    try {
-      const res = await this.fetchImpl(url, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/a-gzip, application/json",
-        },
-        redirect: "manual",
-        signal: controller.signal,
-      });
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      await this.enforceRateLimit();
+      const token = await this.tokenManager.getToken(attempt > 1);
 
-      if (res.status >= 300 && res.status < 400) {
-        throw new RedirectBlockedError(res.status, "GET", path);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.defaultTimeoutMs);
+      try {
+        const res = await this.fetchImpl(url, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/a-gzip, application/json",
+          },
+          redirect: "manual",
+          signal: controller.signal,
+        });
+
+        if (res.status >= 300 && res.status < 400) {
+          throw new RedirectBlockedError(res.status, "GET", path);
+        }
+
+        if (res.status === 429) {
+          const retryAfter = Number.parseInt(res.headers.get("retry-after") ?? "2", 10);
+          const safeWait =
+            Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 60) : 2;
+          const err = new RateLimitError(safeWait, "GET", path);
+          if (attempt < maxAttempts) {
+            await this.sleepImpl(safeWait * 1000);
+            lastError = err;
+            continue;
+          }
+          throw err;
+        }
+
+        const bytes = Buffer.from(await res.arrayBuffer());
+        if (!res.ok) {
+          const text = isGzipBuffer(bytes)
+            ? gunzipSync(bytes).toString("utf8")
+            : bytes.toString("utf8");
+          const apiErr = translateAscHttpError(res.status, "GET", path, text);
+          if (res.status >= 500 && attempt < maxAttempts) {
+            await this.sleepImpl(INITIAL_RETRY_DELAY_MS * 2 ** (attempt - 1));
+            lastError = apiErr;
+            continue;
+          }
+          throw apiErr;
+        }
+
+        const wasGzipped = isGzipBuffer(bytes);
+        const tsv = (wasGzipped ? gunzipSync(bytes) : bytes).toString("utf8");
+        return { status: res.status, tsv, wasGzipped };
+      } catch (err) {
+        lastError = err;
+        if (err instanceof AscApiError) {
+          throw err;
+        }
+        if (attempt < maxAttempts) {
+          await this.sleepImpl(INITIAL_RETRY_DELAY_MS * 2 ** (attempt - 1));
+          continue;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new AscApiError(0, "NETWORK_ERROR", `Network error on GET ${path}: ${msg}`, {
+          method: "GET",
+          path,
+          remediation: "Check internet connectivity and retry.",
+        });
+      } finally {
+        clearTimeout(timer);
       }
-
-      const bytes = Buffer.from(await res.arrayBuffer());
-      if (!res.ok) {
-        const text = isGzipBuffer(bytes)
-          ? gunzipSync(bytes).toString("utf8")
-          : bytes.toString("utf8");
-        throw translateAscHttpError(res.status, "GET", path, text);
-      }
-
-      const wasGzipped = isGzipBuffer(bytes);
-      const tsv = (wasGzipped ? gunzipSync(bytes) : bytes).toString("utf8");
-      return { status: res.status, tsv, wasGzipped };
-    } finally {
-      clearTimeout(timer);
     }
+
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
   /**
@@ -437,38 +491,43 @@ export class AscHttpClient {
         const parsed = parseNextCursor(nextUrl, this.baseUrl);
         pagePath = parsed.path;
         pageQuery = parsed.query;
+      } else if (pagesFetched === 0 && pageQuery?.limit === undefined && maxItems < 200) {
+        pageQuery = { ...(pageQuery ?? {}), limit: Math.max(1, maxItems) };
       }
 
       const doc = await this.get<JsonApiDocument<JsonApiResource[]>>(pagePath, pageQuery);
-      pagesFetched += 1;
-
       const pageItems = Array.isArray(doc.data) ? doc.data : [];
-      for (const inc of doc.included ?? []) {
-        includedMap.set(`${inc.type}:${inc.id}`, inc);
-      }
-
       const pageSizeChars = JSON.stringify(pageItems).length;
-      if (pagesFetched > 1 && charEstimate + pageSizeChars > maxChars) {
+
+      if (pagesFetched >= 1 && charEstimate + pageSizeChars > maxChars) {
         truncatedBy = "maxChars";
         return {
           items,
           included: Array.from(includedMap.values()),
-          pagesFetched: pagesFetched - 1,
+          pagesFetched,
           truncatedBy,
           nextCursor: nextUrl,
         };
       }
 
-      for (const item of pageItems) {
+      pagesFetched += 1;
+      for (const inc of doc.included ?? []) {
+        includedMap.set(`${inc.type}:${inc.id}`, inc);
+      }
+
+      for (let i = 0; i < pageItems.length; i++) {
+        const item = pageItems[i];
+        if (!item) continue;
         items.push(item);
         if (items.length >= maxItems) {
-          truncatedBy = doc.links?.next ? "maxItems" : undefined;
+          const droppedOnThisPage = i < pageItems.length - 1;
+          truncatedBy = droppedOnThisPage || doc.links?.next ? "maxItems" : undefined;
           return {
             items,
             included: Array.from(includedMap.values()),
             pagesFetched,
             truncatedBy,
-            nextCursor: doc.links?.next,
+            nextCursor: droppedOnThisPage ? undefined : doc.links?.next,
           };
         }
       }

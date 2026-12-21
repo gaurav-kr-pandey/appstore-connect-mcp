@@ -102,35 +102,41 @@ export function inspectImageFile(filePath: string): ImageInspection {
   // JPEG check (SOI = FF D8)
   if (buf[0] === 0xff && buf[1] === 0xd8) {
     let offset = 2;
-    while (offset + 9 < buf.length) {
+    while (offset + 4 < buf.length) {
       if (buf[offset] !== 0xff) {
         offset += 1;
         continue;
       }
-      const marker = buf[offset + 1];
+      // Skip marker prefix and any optional 0xFF fill bytes (ITU-T.81 B.1.1.2)
+      while (offset < buf.length && buf[offset] === 0xff) {
+        offset += 1;
+      }
+      const marker = buf[offset];
       if (marker === undefined) break;
+      offset += 1;
       if (
+        marker === 0x00 ||
         marker === 0xd8 ||
         marker === 0xd9 ||
         marker === 0x01 ||
         (marker >= 0xd0 && marker <= 0xd7)
       ) {
-        offset += 2;
         continue;
       }
-      const segLen = buf.readUInt16BE(offset + 2);
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
       if (segLen < 2) break;
       const isSof =
         (marker >= 0xc0 && marker <= 0xc3) ||
         (marker >= 0xc5 && marker <= 0xc7) ||
         (marker >= 0xc9 && marker <= 0xcb) ||
         (marker >= 0xcd && marker <= 0xcf);
-      if (isSof && offset + 9 <= buf.length) {
-        const height = buf.readUInt16BE(offset + 5);
-        const width = buf.readUInt16BE(offset + 7);
+      if (isSof && offset + 7 <= buf.length) {
+        const height = buf.readUInt16BE(offset + 3);
+        const width = buf.readUInt16BE(offset + 5);
         return { format: "jpeg", width, height, hasAlpha: false, fileSize };
       }
-      offset += 2 + segLen;
+      offset += segLen;
     }
     throw new Error(`Could not locate JPEG SOF frame dimensions in: ${filePath}`);
   }
@@ -140,39 +146,119 @@ export function inspectImageFile(filePath: string): ImageInspection {
   );
 }
 
+function readSliceAt(fd: number, position: number, length: number): Buffer {
+  const buf = Buffer.alloc(length);
+  let read = 0;
+  while (read < length) {
+    const n = readSync(fd, buf, read, length - read, position + read);
+    if (n <= 0) break;
+    read += n;
+  }
+  return read === length ? buf : buf.subarray(0, read);
+}
+
+function parseMvhdDuration(boxBuf: Buffer, headerLen: number): number | null {
+  if (boxBuf.length < headerLen + 20) return null;
+  const version = boxBuf[headerLen];
+  if (version === 0 && boxBuf.length >= headerLen + 20) {
+    const timescale = boxBuf.readUInt32BE(headerLen + 12);
+    const duration = boxBuf.readUInt32BE(headerLen + 16);
+    return timescale > 0 ? Number((duration / timescale).toFixed(2)) : null;
+  }
+  if (version === 1 && boxBuf.length >= headerLen + 32) {
+    const timescale = boxBuf.readUInt32BE(headerLen + 20);
+    const duration = Number(boxBuf.readBigUInt64BE(headerLen + 24));
+    return timescale > 0 ? Number((duration / timescale).toFixed(2)) : null;
+  }
+  return null;
+}
+
+function findMvhdDurationInBoxes(
+  fd: number,
+  rangeStart: number,
+  rangeEnd: number,
+  depth = 0,
+): number | null {
+  let pos = rangeStart;
+  let boxesVisited = 0;
+  while (pos + 8 <= rangeEnd && boxesVisited < 512) {
+    boxesVisited += 1;
+    const hdr = readSliceAt(fd, pos, Math.min(16, rangeEnd - pos));
+    if (hdr.length < 8) break;
+
+    const size32 = hdr.readUInt32BE(0);
+    const boxType = hdr.subarray(4, 8).toString("ascii");
+    let headerLen = 8;
+    let boxSize = size32;
+    if (size32 === 1) {
+      if (hdr.length < 16) break;
+      boxSize = Number(hdr.readBigUInt64BE(8));
+      headerLen = 16;
+    } else if (size32 === 0) {
+      boxSize = rangeEnd - pos;
+    }
+
+    if (!Number.isSafeInteger(boxSize) || boxSize < headerLen || pos + boxSize > rangeEnd) {
+      break;
+    }
+
+    if (boxType === "mvhd") {
+      const mvhdSlice = readSliceAt(fd, pos, Math.min(boxSize, 128));
+      return parseMvhdDuration(mvhdSlice, headerLen);
+    }
+    if (boxType === "moov" && depth === 0) {
+      const nested = findMvhdDurationInBoxes(fd, pos + headerLen, pos + boxSize, 1);
+      if (nested !== null) return nested;
+    }
+
+    pos += boxSize;
+  }
+  return null;
+}
+
 /**
- * Pure-JS ISO BMFF (MP4 / MOV) inspector: verifies ftyp header and parses mvhd duration.
+ * Pure-JS ISO BMFF (MP4 / MOV) inspector: verifies ftyp header and walks ISO BMFF boxes
+ * on a single open file descriptor to locate moov/mvhd duration even when moov is placed
+ * at the end of multi-hundred-MB recordings (non-faststart QuickTime/ScreenRecorder exports).
  */
 export function inspectVideoFile(filePath: string): VideoInspection {
-  const { buf, fileSize } = readBoundedFromPath(filePath, MAX_HEADER_SCAN_BYTES, "Video");
-  if (fileSize < 32 || buf.length < 32) {
-    throw new Error(`Video file is too small (${fileSize} bytes): ${filePath}`);
-  }
-  const ext = extname(filePath).toLowerCase();
-  const format: "mp4" | "mov" = ext === ".mov" ? "mov" : "mp4";
-  const mimeType = format === "mov" ? "video/quicktime" : "video/mp4";
-
-  const ftyp = buf.subarray(4, 8).toString("ascii");
-  if (ftyp !== "ftyp") {
-    throw new Error(`Invalid video file (missing ISO BMFF 'ftyp' header): ${filePath}`);
-  }
-
-  let durationSeconds: number | null = null;
-  const mvhdIdx = buf.indexOf(Buffer.from("mvhd", "ascii"));
-  if (mvhdIdx >= 4 && mvhdIdx + 28 <= buf.length) {
-    const version = buf[mvhdIdx + 4];
-    if (version === 0 && mvhdIdx + 24 <= buf.length) {
-      const timescale = buf.readUInt32BE(mvhdIdx + 16);
-      const duration = buf.readUInt32BE(mvhdIdx + 20);
-      if (timescale > 0) durationSeconds = Number((duration / timescale).toFixed(2));
-    } else if (version === 1 && mvhdIdx + 36 <= buf.length) {
-      const timescale = buf.readUInt32BE(mvhdIdx + 24);
-      const duration = Number(buf.readBigUInt64BE(mvhdIdx + 28));
-      if (timescale > 0) durationSeconds = Number((duration / timescale).toFixed(2));
+  let fd: number;
+  try {
+    fd = openSync(filePath, "r");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      throw new Error(`Video file not found: ${filePath}`);
     }
+    throw err;
   }
 
-  return { format, mimeType, durationSeconds, fileSize };
+  try {
+    const stat = fstatSync(fd);
+    const fileSize = stat.size;
+    if (fileSize < 32) {
+      throw new Error(`Video file is too small (${fileSize} bytes): ${filePath}`);
+    }
+
+    const head = readSliceAt(fd, 0, 32);
+    if (head.length < 32) {
+      throw new Error(`Video file is too small (${head.length} bytes): ${filePath}`);
+    }
+
+    const ext = extname(filePath).toLowerCase();
+    const format: "mp4" | "mov" = ext === ".mov" ? "mov" : "mp4";
+    const mimeType = format === "mov" ? "video/quicktime" : "video/mp4";
+
+    const ftyp = head.subarray(4, 8).toString("ascii");
+    if (ftyp !== "ftyp") {
+      throw new Error(`Invalid video file (missing ISO BMFF 'ftyp' header): ${filePath}`);
+    }
+
+    const durationSeconds = findMvhdDurationInBoxes(fd, 0, fileSize, 0);
+    return { format, mimeType, durationSeconds, fileSize };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**

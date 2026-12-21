@@ -157,7 +157,7 @@ describe("AscHttpClient hardening", () => {
     expect(full.truncated).toBe(false);
   });
 
-  it("paginates cleanly across pages, enforces maxChars/maxItems, and rejects cross-origin cursors", async () => {
+  it("paginates cleanly across pages, enforces maxChars/maxItems without leaking dropped included resources, and rejects cross-origin cursors", async () => {
     const fetchPaged = vi.fn(async (input: string | URL) => {
       const url = String(input);
       if (url.includes("cursor=page2")) {
@@ -166,6 +166,7 @@ describe("AscHttpClient hardening", () => {
             { type: "apps", id: "3", attributes: { name: "App 3" } },
             { type: "apps", id: "4", attributes: { name: "App 4" } },
           ],
+          included: [{ type: "appInfos", id: "dropped-page2-inc" }],
         });
       }
       return jsonResponse(200, {
@@ -173,6 +174,7 @@ describe("AscHttpClient hardening", () => {
           { type: "apps", id: "1", attributes: { name: "App 1" } },
           { type: "apps", id: "2", attributes: { name: "App 2" } },
         ],
+        included: [{ type: "appInfos", id: "kept-page1-inc" }],
         links: {
           next: "https://api.appstoreconnect.apple.com/v1/apps?cursor=page2",
         },
@@ -193,7 +195,28 @@ describe("AscHttpClient hardening", () => {
     const capped = await client.paginate({ path: "/v1/apps", maxChars: 120 });
     expect(capped.truncatedBy).toBe("maxChars");
     expect(capped.items).toHaveLength(2);
+    expect(capped.pagesFetched).toBe(1);
+    expect(capped.included.map((i) => i.id)).toEqual(["kept-page1-inc"]);
     expect(capped.nextCursor).toContain("cursor=page2");
+
+    // Mid-page maxItems truncation marks truncatedBy="maxItems" even on a single page without links.next
+    const singlePageClient = new AscHttpClient(makeTokenManager(), {
+      baseUrl: "https://api.appstoreconnect.apple.com",
+      readOnly: true,
+      fetchImpl: vi.fn(async () =>
+        jsonResponse(200, {
+          data: [
+            { type: "apps", id: "1" },
+            { type: "apps", id: "2" },
+            { type: "apps", id: "3" },
+          ],
+        }),
+      ) as unknown as typeof fetch,
+    });
+    const midSlice = await singlePageClient.paginate({ path: "/v1/apps", maxItems: 2 });
+    expect(midSlice.items).toHaveLength(2);
+    expect(midSlice.truncatedBy).toBe("maxItems");
+    expect(midSlice.nextCursor).toBeUndefined();
 
     expect(() =>
       parseNextCursor(
@@ -208,6 +231,52 @@ describe("AscHttpClient hardening", () => {
         "https://api.appstoreconnect.apple.com",
       ),
     ).toThrow(/\/v1\/-\/v4\//);
+  });
+
+  it("retries transient 500/429 on getGzippedReport and serializes concurrent rate-limiter bursts", async () => {
+    const gz = gzipSync(Buffer.from("Provider\tUnits\nAPPLE\t3\n", "utf8"));
+    let reportCalls = 0;
+    const sleepCalls: number[] = [];
+    const client = new AscHttpClient(makeTokenManager(), {
+      baseUrl: "https://api.appstoreconnect.apple.com",
+      readOnly: true,
+      maxRequestsPerMinute: 3,
+      fetchImpl: vi.fn(async (input: string | URL) => {
+        const u = String(input);
+        if (u.includes("/v1/salesReports")) {
+          reportCalls += 1;
+          if (reportCalls === 1) return jsonResponse(502, { errors: [{ title: "Bad Gateway" }] });
+          if (reportCalls === 2) {
+            return jsonResponse(429, { errors: [{ title: "Slow down" }] }, { "retry-after": "1" });
+          }
+          return new Response(gz, {
+            status: 200,
+            headers: { "content-type": "application/a-gzip" },
+          });
+        }
+        return jsonResponse(200, { data: [] });
+      }) as unknown as typeof fetch,
+      sleepImpl: async (ms) => {
+        sleepCalls.push(ms);
+      },
+    });
+
+    const report = await client.getGzippedReport("/v1/salesReports", {
+      "filter[vendorNumber]": "80000000",
+    });
+    expect(reportCalls).toBe(3);
+    expect(report.wasGzipped).toBe(true);
+    expect(report.tsv).toContain("APPLE\t3");
+
+    // Fire 4 concurrent requests when maxRequestsPerMinute=3 -> rate limiter must serialize and throttle
+    const beforeSleeps = sleepCalls.length;
+    await Promise.all([
+      client.get("/v1/apps"),
+      client.get("/v1/apps"),
+      client.get("/v1/apps"),
+      client.get("/v1/apps"),
+    ]);
+    expect(sleepCalls.length).toBeGreaterThan(beforeSleeps);
   });
 
   it("refuses non-HTTPS signed report downloads and never attaches Bearer header", async () => {

@@ -80,22 +80,35 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
     expect(specJson.operationCount).toBeGreaterThan(1300);
     expect(specJson.readOnlyMode).toBe(true);
 
+    const policyRes = await client.readResource({ uri: "asc://policy/guidelines" });
+    const policyText =
+      "text" in (policyRes.contents[0] ?? {})
+        ? (policyRes.contents[0] as { text: string }).text
+        : "{}";
+    const policyJson = JSON.parse(policyText) as {
+      fieldLimits: { keywords: number };
+      enforcedGuidelines: unknown[];
+    };
+    expect(policyJson.fieldLimits.keywords).toBe(100);
+    expect(policyJson.enforcedGuidelines.length).toBeGreaterThanOrEqual(4);
+
     // 3. Prompts: all 5 workflow slash commands
     const { prompts } = await client.listPrompts();
-    expect(prompts.map((p) => p.name)).toEqual(
-      expect.arrayContaining([
-        "pre-release-audit",
-        "aso-localization-review",
-        "launch-cutover-plan",
-        "customer-review-triage",
-        "rejection-triage",
-      ]),
-    );
-    const promptResult = await client.getPrompt({
-      name: "pre-release-audit",
-      arguments: { appId: "1234567890", platform: "MAC_OS" },
-    });
-    expect(promptResult.messages[0]?.role).toBe("user");
+    const allPromptNames = [
+      "pre-release-audit",
+      "aso-localization-review",
+      "launch-cutover-plan",
+      "customer-review-triage",
+      "rejection-triage",
+    ] as const;
+    expect(prompts.map((p) => p.name)).toEqual(expect.arrayContaining([...allPromptNames]));
+    for (const pName of allPromptNames) {
+      const promptResult = await client.getPrompt({
+        name: pName,
+        arguments: { appId: "1234567890" },
+      });
+      expect(promptResult.messages[0]?.role).toBe("user");
+    }
 
     // 4. Call offline policy linter over real STDIO JSON-RPC
     const lintRes = await client.callTool({

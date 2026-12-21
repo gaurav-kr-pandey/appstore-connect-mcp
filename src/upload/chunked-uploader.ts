@@ -20,6 +20,7 @@ export async function executeUploadOperations(args: {
   uploadOperations: AppleUploadOperation[];
   progress?: ProgressReporter;
   label?: string;
+  openImpl?: typeof open;
 }): Promise<{ chunksUploaded: number; totalBytes: number }> {
   const { client, filePath, uploadOperations, progress } = args;
   if (!Array.isArray(uploadOperations) || uploadOperations.length === 0) {
@@ -27,16 +28,37 @@ export async function executeUploadOperations(args: {
   }
 
   const label = args.label ?? "asset";
-  const handle = await open(filePath, "r");
+  const openFn = args.openImpl ?? open;
+  const handle = await openFn(filePath, "r");
   let totalBytes = 0;
 
   try {
     for (let i = 0; i < uploadOperations.length; i++) {
       const op = uploadOperations[i];
       if (!op) continue;
+      if (op.method && op.method.toUpperCase() !== "PUT") {
+        throw new Error(
+          `Unsupported Apple uploadOperation HTTP method '${op.method}' (expected PUT).`,
+        );
+      }
       const chunkBuf = Buffer.alloc(op.length);
-      const { bytesRead } = await handle.read(chunkBuf, 0, op.length, op.offset);
-      const slice = bytesRead === op.length ? chunkBuf : chunkBuf.subarray(0, bytesRead);
+      let bytesReadTotal = 0;
+      while (bytesReadTotal < op.length) {
+        const { bytesRead } = await handle.read(
+          chunkBuf,
+          bytesReadTotal,
+          op.length - bytesReadTotal,
+          op.offset + bytesReadTotal,
+        );
+        if (bytesRead <= 0) break;
+        bytesReadTotal += bytesRead;
+      }
+      if (op.length > 0 && bytesReadTotal === 0) {
+        throw new Error(
+          `Unexpected EOF at offset ${op.offset} while reading ${op.length} bytes from '${filePath}'.`,
+        );
+      }
+      const slice = bytesReadTotal === op.length ? chunkBuf : chunkBuf.subarray(0, bytesReadTotal);
 
       const headers: Record<string, string> = {};
       for (const h of op.requestHeaders ?? []) {
@@ -44,12 +66,12 @@ export async function executeUploadOperations(args: {
       }
 
       await client.putPresignedChunk(op.url, headers, slice, 120_000);
-      totalBytes += bytesRead;
+      totalBytes += bytesReadTotal;
       if (progress) {
         await progress.report(
           i + 1,
           uploadOperations.length,
-          `Uploaded ${label} chunk ${i + 1}/${uploadOperations.length} (${bytesRead} bytes)`,
+          `Uploaded ${label} chunk ${i + 1}/${uploadOperations.length} (${bytesReadTotal} bytes)`,
         );
       }
     }

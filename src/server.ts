@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { AscTokenManager } from "./auth/jwt.js";
 import { AscApiError } from "./client/errors.js";
@@ -27,8 +30,22 @@ import { WriteAuditLogger } from "./security/write-gate.js";
 import { ToolRegistry } from "./tools/registry.js";
 import type { RegisteredToolSpec, ToolContext } from "./tools/types.js";
 
+function loadPackageVersion(): string {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const raw = readFileSync(resolve(here, "../package.json"), "utf8");
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    if (typeof parsed.version === "string" && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fallback if package.json cannot be read
+  }
+  return "1.0.0";
+}
+
 export const SERVER_NAME = "appstore-connect-mcp";
-export const SERVER_VERSION = "1.0.0";
+export const SERVER_VERSION = loadPackageVersion();
 
 export interface CreateServerOptions {
   config?: ServerConfig;

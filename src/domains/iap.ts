@@ -280,7 +280,7 @@ export function createIapReadTools(): RegisteredToolSpec[] {
       toolset: "iap",
       isWrite: false,
       description:
-        "List Promoted In-App Purchases configured on an app along with visibility, enabled state, and promotional artwork state.",
+        "List Promoted In-App Purchases configured on an app along with visibility, enabled state, review/metadata state, and linked IAP or subscription ID.",
       annotations: {
         title: "List Promoted In-App Purchases",
         readOnlyHint: true,
@@ -296,7 +296,7 @@ export function createIapReadTools(): RegisteredToolSpec[] {
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/promotedPurchases`,
-          { include: "inAppPurchaseV2,subscription,promotionImages", limit: 50 },
+          { include: "inAppPurchaseV2,subscription", limit: 50 },
         );
         const promos = (Array.isArray(doc.data) ? doc.data : []).map((p) => ({
           id: p.id,

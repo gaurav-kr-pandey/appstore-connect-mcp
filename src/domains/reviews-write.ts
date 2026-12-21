@@ -625,7 +625,11 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
         // Pre-flight verification BEFORE any mutations
         const vDoc = await client.get<JsonApiDocument<JsonApiResource>>(
           `/v1/appStoreVersions/${versionId}`,
+          releaseMode === "phased" ? { include: "appStoreVersionPhasedRelease" } : undefined,
         );
+        const existingPhasedId = (vDoc.included ?? []).find(
+          (i) => i.type === "appStoreVersionPhasedReleases",
+        )?.id;
         const vState = String(
           vDoc.data?.attributes?.appVersionState ??
             vDoc.data?.attributes?.appStoreState ??
@@ -711,107 +715,149 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
             const total = Math.max(1, plannedSteps.length);
             let stepNo = 0;
 
-            // Step A: Family Sharing
-            for (const ic of iapChecks) {
-              if (ic.familySharable) {
-                completedSteps.push({
-                  step: `family_sharing:${ic.id}`,
-                  status: "skipped",
-                  detail: "already enabled",
-                });
-                continue;
-              }
-              await client.patch(`/v2/inAppPurchases/${ic.id}`, {
-                data: { type: "inAppPurchases", id: ic.id, attributes: { familySharable: true } },
+            const matchesExpectedPrice = (
+              verifiedPrices: string[],
+              expectedRaw: string,
+            ): boolean => {
+              const expTrim = expectedRaw.trim();
+              if (verifiedPrices.includes(expTrim)) return true;
+              const expNum = Number.parseFloat(expTrim);
+              if (!Number.isFinite(expNum)) return false;
+              return verifiedPrices.some((p) => {
+                const got = Number.parseFloat(p);
+                return Number.isFinite(got) && Math.abs(got - expNum) < 0.0001;
               });
-              stepNo += 1;
-              completedSteps.push({ step: `family_sharing:${ic.id}`, status: "ok" });
-              await progress.report(stepNo, total, `Enabled Family Sharing on IAP ${ic.id}`);
-            }
+            };
 
-            // Step B: App Base Price Cutover + Live Verification
-            if (priceCutover) {
-              const baseTerr = (priceCutover.baseTerritory ?? "USA").toUpperCase();
-              const priceId = `\${cutover-price-${0}}`;
-              await client.post("/v1/appPriceSchedules", {
-                data: {
-                  type: "appPriceSchedules",
-                  relationships: {
-                    app: { data: { type: "apps", id: appId } },
-                    baseTerritory: { data: { type: "territories", id: baseTerr } },
-                    manualPrices: { data: [{ type: "appPrices", id: priceId }] },
-                  },
-                },
-                included: [
-                  { type: "territories", id: baseTerr },
+            try {
+              // Step A: Family Sharing
+              for (const ic of iapChecks) {
+                if (ic.familySharable) {
+                  completedSteps.push({
+                    step: `family_sharing:${ic.id}`,
+                    status: "skipped",
+                    detail: "already enabled",
+                  });
+                  continue;
+                }
+                await client.patch(`/v2/inAppPurchases/${ic.id}`, {
+                  data: { type: "inAppPurchases", id: ic.id, attributes: { familySharable: true } },
+                });
+                stepNo += 1;
+                completedSteps.push({ step: `family_sharing:${ic.id}`, status: "ok" });
+                await progress.report(stepNo, total, `Enabled Family Sharing on IAP ${ic.id}`);
+              }
+
+              // Step B: App Base Price Cutover + Live Verification
+              if (priceCutover) {
+                const baseTerr = (priceCutover.baseTerritory ?? "USA").toUpperCase();
+                const priceId = `\${cutover-price-${0}}`;
+                const schedDoc = await client.post<JsonApiDocument<JsonApiResource>>(
+                  "/v1/appPriceSchedules",
                   {
-                    type: "appPrices",
-                    id: priceId,
-                    attributes: {},
-                    relationships: {
-                      appPricePoint: {
-                        data: { type: "appPricePoints", id: priceCutover.pricePointId },
+                    data: {
+                      type: "appPriceSchedules",
+                      relationships: {
+                        app: { data: { type: "apps", id: appId } },
+                        baseTerritory: { data: { type: "territories", id: baseTerr } },
+                        manualPrices: { data: [{ type: "appPrices", id: priceId }] },
                       },
                     },
+                    included: [
+                      { type: "territories", id: baseTerr },
+                      {
+                        type: "appPrices",
+                        id: priceId,
+                        attributes: {},
+                        relationships: {
+                          appPricePoint: {
+                            data: { type: "appPricePoints", id: priceCutover.pricePointId },
+                          },
+                        },
+                      },
+                    ],
                   },
-                ],
-              });
-
-              // Verify live price schedule reflects updated price before releasing!
-              const verifyDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
-                `/v1/appPriceSchedules/${appId}/manualPrices`,
-                { include: "appPricePoint", limit: 10 },
-              );
-              const verifiedPrices = (verifyDoc.included ?? [])
-                .filter((i) => i.type === "appPricePoints")
-                .map((pp) => String(pp.attributes?.customerPrice ?? ""));
-
-              if (
-                priceCutover.expectedCustomerPrice !== undefined &&
-                !verifiedPrices.includes(priceCutover.expectedCustomerPrice)
-              ) {
-                throw new Error(
-                  `Fail-stop halt BEFORE release: expected live customerPrice '${priceCutover.expectedCustomerPrice}', but Apple returned [${verifiedPrices.join(", ")}]. Version was NOT released.`,
                 );
+                const scheduleId =
+                  schedDoc.data?.id && schedDoc.data.id !== "ok" ? schedDoc.data.id : appId;
+
+                // Verify live price schedule reflects updated price before releasing!
+                const verifyDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
+                  `/v1/appPriceSchedules/${scheduleId}/manualPrices`,
+                  { include: "appPricePoint", limit: 10 },
+                );
+                const verifiedPrices = (verifyDoc.included ?? [])
+                  .filter((i) => i.type === "appPricePoints")
+                  .map((pp) => String(pp.attributes?.customerPrice ?? ""));
+
+                if (
+                  priceCutover.expectedCustomerPrice !== undefined &&
+                  !matchesExpectedPrice(verifiedPrices, priceCutover.expectedCustomerPrice)
+                ) {
+                  throw new Error(
+                    `Fail-stop halt BEFORE release: expected live customerPrice '${priceCutover.expectedCustomerPrice}', but Apple returned [${verifiedPrices.join(", ")}]. Version was NOT released.`,
+                  );
+                }
+
+                stepNo += 1;
+                completedSteps.push({
+                  step: "app_price_cutover",
+                  status: "ok",
+                  detail: { baseTerritory: baseTerr, verifiedPrices },
+                });
+                await progress.report(stepNo, total, "App Price Cutover verified live");
               }
 
-              stepNo += 1;
-              completedSteps.push({
-                step: "app_price_cutover",
-                status: "ok",
-                detail: { baseTerritory: baseTerr, verifiedPrices },
-              });
-              await progress.report(stepNo, total, "App Price Cutover verified live");
-            }
-
-            // Step C: Final Release (only reached if Steps A & B succeeded!)
-            if (releaseMode === "phased") {
-              await client.post("/v1/appStoreVersionPhasedReleases", {
-                data: {
-                  type: "appStoreVersionPhasedReleases",
-                  attributes: { phasedReleaseState: "ACTIVE" },
-                  relationships: {
-                    appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
+              // Step C: Final Release (only reached if Steps A & B succeeded!)
+              if (releaseMode === "phased") {
+                if (existingPhasedId) {
+                  await client.patch(`/v1/appStoreVersionPhasedReleases/${existingPhasedId}`, {
+                    data: {
+                      type: "appStoreVersionPhasedReleases",
+                      id: existingPhasedId,
+                      attributes: { phasedReleaseState: "ACTIVE" },
+                    },
+                  });
+                } else {
+                  await client.post("/v1/appStoreVersionPhasedReleases", {
+                    data: {
+                      type: "appStoreVersionPhasedReleases",
+                      attributes: { phasedReleaseState: "ACTIVE" },
+                      relationships: {
+                        appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
+                      },
+                    },
+                  });
+                }
+              }
+              if (releaseMode === "manual" || releaseMode === "phased") {
+                await client.post("/v1/appStoreVersionReleaseRequests", {
+                  data: {
+                    type: "appStoreVersionReleaseRequests",
+                    relationships: {
+                      appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
+                    },
                   },
-                },
-              });
-            }
-            if (releaseMode === "manual" || releaseMode === "phased") {
-              await client.post("/v1/appStoreVersionReleaseRequests", {
-                data: {
-                  type: "appStoreVersionReleaseRequests",
-                  relationships: {
-                    appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
-                  },
-                },
-              });
-              stepNo += 1;
-              completedSteps.push({ step: `release:${releaseMode}`, status: "ok" });
-              await progress.report(
-                stepNo,
-                total,
-                `Released version ${versionString} (${releaseMode})`,
-              );
+                });
+                stepNo += 1;
+                completedSteps.push({ step: `release:${releaseMode}`, status: "ok" });
+                await progress.report(
+                  stepNo,
+                  total,
+                  `Released version ${versionString} (${releaseMode})`,
+                );
+              }
+            } catch (err) {
+              const priorMutations = completedSteps
+                .filter((s) => s.status === "ok")
+                .map((s) => s.step);
+              if (priorMutations.length > 0) {
+                const msg = err instanceof Error ? err.message : String(err);
+                throw new Error(
+                  `${msg} (Completed steps before halt: ${priorMutations.join(", ")})`,
+                );
+              }
+              throw err;
             }
 
             return { appId, versionId, versionString, releaseMode, completedSteps };

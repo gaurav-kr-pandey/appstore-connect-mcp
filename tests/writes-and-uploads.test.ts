@@ -12,6 +12,10 @@ import { createAppStoreConnectServer } from "../src/server.js";
 import type { ToolRegistry } from "../src/tools/registry.js";
 import type { ProgressReporter, RegisteredToolSpec } from "../src/tools/types.js";
 import {
+  type AppleUploadOperation,
+  executeUploadOperations,
+} from "../src/upload/chunked-uploader.js";
+import {
   computeFileChecksums,
   inspectImageFile,
   inspectVideoFile,
@@ -1361,5 +1365,270 @@ describe("Pre-Submission Policy Gate & Fail-Stop Launch Cutover", () => {
     expect(calls.some((x) => x.url.endsWith("/v1/appPriceSchedules"))).toBe(true);
     expect(calls.some((x) => x.url.endsWith("/v1/appStoreVersionReleaseRequests"))).toBe(true);
     expect(calls.some((x) => x.url.endsWith("/v1/appStoreVersionPhasedReleases/pr-1"))).toBe(true);
+  });
+
+  it("handles partial FileHandle.read chunks, non-faststart >512KB MOV moov-at-end, JPEG 0xFF fill bytes, full 10-slot screenshot replacement, and numeric/phased cutover edge cases", async () => {
+    const dir = makeTempDir();
+
+    // 1. JPEG with multiple 0xFF fill bytes before SOF0 (ITU-T.81 B.1.1.2)
+    const paddedJpg = join(dir, "padded-fill.jpg");
+    const jpgBuf = Buffer.alloc(28);
+    jpgBuf[0] = 0xff;
+    jpgBuf[1] = 0xd8;
+    jpgBuf[2] = 0xff;
+    jpgBuf[3] = 0xff;
+    jpgBuf[4] = 0xff;
+    jpgBuf[5] = 0xc0;
+    jpgBuf.writeUInt16BE(11, 6);
+    jpgBuf[8] = 8;
+    jpgBuf.writeUInt16BE(1800, 9);
+    jpgBuf.writeUInt16BE(2880, 11);
+    jpgBuf[26] = 0xff;
+    jpgBuf[27] = 0xd9;
+    writeFileSync(paddedJpg, jpgBuf);
+    expect(inspectImageFile(paddedJpg)).toMatchObject({
+      format: "jpeg",
+      width: 2880,
+      height: 1800,
+    });
+
+    // 2. Non-faststart QuickTime .mov (> 700 KB) where mdat comes FIRST and moov/mvhd (version 1 64-bit) is at the END
+    const tailMov = join(dir, "non-faststart.mov");
+    const ftyp = Buffer.alloc(20);
+    ftyp.writeUInt32BE(20, 0);
+    ftyp.write("ftypqt  ", 4, "ascii");
+    const mdatSize = 700 * 1024;
+    const mdat = Buffer.alloc(mdatSize);
+    mdat.writeUInt32BE(mdatSize, 0);
+    mdat.write("mdat", 4, "ascii");
+    const mvhdV1 = Buffer.alloc(44);
+    mvhdV1.writeUInt32BE(44, 0);
+    mvhdV1.write("mvhd", 4, "ascii");
+    mvhdV1[8] = 1; // version 1 (64-bit timestamps & duration)
+    mvhdV1.writeUInt32BE(600, 28); // timescale = 600
+    mvhdV1.writeBigUInt64BE(BigInt(22 * 600), 32); // 22.00s
+    const moov = Buffer.alloc(8 + mvhdV1.length);
+    moov.writeUInt32BE(moov.length, 0);
+    moov.write("moov", 4, "ascii");
+    mvhdV1.copy(moov, 8);
+    writeFileSync(tailMov, Buffer.concat([ftyp, mdat, moov]));
+    expect(inspectVideoFile(tailMov)).toMatchObject({
+      format: "mov",
+      mimeType: "video/quicktime",
+      durationSeconds: 22,
+    });
+
+    // 3. executeUploadOperations loops across partial 3-byte read syscalls without truncating chunks
+    const sourceBytes = Buffer.from("ABCDEFGHIJKLMNOP");
+    const putPayloads: Buffer[] = [];
+    const { client: chunkClient } = makeStatefulMockClient((call) => {
+      if (call.method === "PUT" && call.rawBytes) {
+        putPayloads.push(Buffer.from(call.rawBytes));
+      }
+      return { status: 200 };
+    });
+    const fakeOpen = (async () => ({
+      async read(buf: Buffer, offset: number, length: number, position: number) {
+        const avail = Math.max(0, sourceBytes.length - position);
+        const n = Math.min(3, length, avail); // Intentionally short 3-byte read per call!
+        sourceBytes.copy(buf, offset, position, position + n);
+        return { bytesRead: n, buffer: buf };
+      },
+      async close() {},
+    })) as unknown as typeof import("node:fs/promises").open;
+
+    const ops: AppleUploadOperation[] = [
+      { url: "https://uploads.apple.example/p1", offset: 0, length: 10 },
+      { url: "https://uploads.apple.example/p2", offset: 10, length: 6 },
+    ];
+    const upRes = await executeUploadOperations({
+      client: chunkClient,
+      filePath: "/virtual/archive.pkg",
+      uploadOperations: ops,
+      openImpl: fakeOpen,
+    });
+    expect(upRes).toEqual({ chunksUploaded: 2, totalBytes: 16 });
+    expect(putPayloads.map((b) => b.toString("utf8"))).toEqual(["ABCDEFGHIJ", "KLMNOP"]);
+
+    // 4. Full 10-slot screenshot set requires deleteFirstWhenFull=true, then deletes -> uploads -> reorders
+    const rgbPng = join(dir, "slot10.png");
+    writeFileSync(rgbPng, buildSyntheticPng(2880, 1800, 2));
+    const tenIds = Array.from({ length: 10 }, (_, i) => `ss-${i + 1}`);
+    const fullSetOps: string[] = [];
+    const { client: fullClient } = makeStatefulMockClient((call) => {
+      if (call.method === "GET" && call.url.includes("/appScreenshotSets")) {
+        return {
+          body: {
+            data: [
+              {
+                type: "appScreenshotSets",
+                id: "set-full",
+                attributes: { screenshotDisplayType: "APP_DESKTOP" },
+                relationships: {
+                  appScreenshots: { data: tenIds.map((id) => ({ type: "appScreenshots", id })) },
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (call.method === "DELETE" && call.url.endsWith("/v1/appScreenshots/ss-2")) {
+        fullSetOps.push("delete_first");
+        return { status: 204 };
+      }
+      if (call.method === "POST" && call.url.endsWith("/v1/appScreenshots")) {
+        fullSetOps.push("reserve");
+        return {
+          status: 201,
+          body: {
+            data: {
+              id: "ss-replacement",
+              attributes: {
+                uploadOperations: [
+                  { url: "https://uploads.apple.example/full-ss", offset: 0, length: 64 },
+                ],
+              },
+            },
+          },
+        };
+      }
+      if (call.method === "GET" && call.url.endsWith("/v1/appScreenshots/ss-replacement")) {
+        return {
+          body: {
+            data: {
+              id: "ss-replacement",
+              attributes: { assetDeliveryState: { state: "COMPLETE", errors: [] } },
+            },
+          },
+        };
+      }
+      if (call.method === "PATCH" && call.url.includes("/relationships/appScreenshots")) {
+        fullSetOps.push("reorder");
+        return { status: 204 };
+      }
+      return { status: 200, body: { data: { id: "ss-replacement" } } };
+    });
+
+    const { registry: fullReg, context: fullCtx } = createAppStoreConnectServer({
+      config: loadConfig({ ASC_TOOLSETS: "all", ASC_AUDIT_LOG_PATH: join(dir, "audit.jsonl") }),
+      client: fullClient,
+    });
+    const replaceTool = getTool(fullReg, "asc_replace_media_slot");
+    await expect(
+      replaceTool.handler(
+        {
+          versionLocalizationId: "vl-1",
+          assetKind: "screenshot",
+          displayType: "APP_DESKTOP",
+          replaceAssetId: "ss-2",
+          filePath: rgbPng,
+          confirm: true,
+          reason: "Replace slot #2 in full 10-screenshot set",
+        },
+        fullCtx,
+        noopProgress,
+      ),
+    ).rejects.toThrow(/deleteFirstWhenFull=true/);
+
+    const fullReplaced = await replaceTool.handler(
+      {
+        versionLocalizationId: "vl-1",
+        assetKind: "screenshot",
+        displayType: "APP_DESKTOP",
+        replaceAssetId: "ss-2",
+        filePath: rgbPng,
+        deleteFirstWhenFull: true,
+        confirm: true,
+        reason: "Replace slot #2 in full 10-screenshot set",
+      },
+      fullCtx,
+      noopProgress,
+    );
+    expect(fullSetOps).toEqual(["delete_first", "reserve", "reorder"]);
+    expect((fullReplaced.structuredContent as { finalOrder: string[] }).finalOrder[1]).toBe(
+      "ss-replacement",
+    );
+
+    // 5. Launch cutover: matches "0" against Apple's "0.0", PATCHes existing phased release, and reports completedSteps on halt
+    let applePrice = "9.99";
+    const cutoverCalls: RecordedCall[] = [];
+    const { client: cutClient } = makeStatefulMockClient((call) => {
+      cutoverCalls.push(call);
+      if (call.method === "GET" && call.url.includes("/v1/appStoreVersions/ver-phased")) {
+        return {
+          body: {
+            data: {
+              id: "ver-phased",
+              attributes: { versionString: "2.0.0", appVersionState: "PENDING_DEVELOPER_RELEASE" },
+            },
+            included: [{ type: "appStoreVersionPhasedReleases", id: "existing-pr-9" }],
+          },
+        };
+      }
+      if (call.method === "GET" && call.url.endsWith("/v2/inAppPurchases/iap-1")) {
+        return {
+          body: { data: { id: "iap-1", attributes: { state: "APPROVED", familySharable: false } } },
+        };
+      }
+      if (call.method === "GET" && call.url.includes("/manualPrices")) {
+        return {
+          body: {
+            data: [{ id: "mp-1" }],
+            included: [
+              { type: "appPricePoints", id: "pp-0", attributes: { customerPrice: applePrice } },
+            ],
+          },
+        };
+      }
+      return { status: 200, body: { data: { id: "1234567890" } } };
+    });
+    const { registry: cutReg, context: cutCtx } = createAppStoreConnectServer({
+      config: loadConfig({
+        ASC_TOOLSETS: "all",
+        ASC_DEFAULT_APP_ID: "1234567890",
+        ASC_AUDIT_LOG_PATH: join(dir, "cut-audit.jsonl"),
+      }),
+      client: cutClient,
+    });
+    const cutTool = getTool(cutReg, "asc_execute_launch_cutover");
+
+    // Halt after Step A reports completedSteps clearly
+    await expect(
+      cutTool.handler(
+        {
+          versionId: "ver-phased",
+          enableFamilySharingIapIds: ["iap-1"],
+          appPriceCutover: { pricePointId: "pp-0", expectedCustomerPrice: "0" },
+          releaseMode: "phased",
+          acknowledgeIrreversible: true,
+          confirm: true,
+          reason: "Test partial completion visibility",
+        },
+        cutCtx,
+        noopProgress,
+      ),
+    ).rejects.toThrow(/Completed steps before halt: family_sharing:iap-1/);
+
+    // Numeric match: expectedCustomerPrice "0" matches Apple's "0.0", and existing phased release uses PATCH (not POST 409)
+    applePrice = "0.0";
+    const phasedOk = await cutTool.handler(
+      {
+        versionId: "ver-phased",
+        appPriceCutover: { pricePointId: "pp-0", expectedCustomerPrice: "0" },
+        releaseMode: "phased",
+        acknowledgeIrreversible: true,
+        confirm: true,
+        reason: "Phased launch with numeric price match",
+      },
+      cutCtx,
+      noopProgress,
+    );
+    expect(phasedOk.isError).toBeFalsy();
+    expect(
+      cutoverCalls.some(
+        (c) =>
+          c.method === "PATCH" && c.url.endsWith("/v1/appStoreVersionPhasedReleases/existing-pr-9"),
+      ),
+    ).toBe(true);
   });
 });

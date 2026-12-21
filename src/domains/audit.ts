@@ -312,14 +312,20 @@ export function createAuditTools(): RegisteredToolSpec[] {
             include: "items",
             limit: 5,
           }),
-          client.get<JsonApiDocument<JsonApiResource[]>>(
-            `/v1/appPriceSchedules/${appId}/manualPrices`,
-            {
-              include: "appPricePoint,territory",
-              limit: 20,
-            },
-          ),
-          client.get<JsonApiDocument<JsonApiResource>>(`/v2/appAvailabilities/${appId}`, {
+          (async () => {
+            const sched = await client.get<JsonApiDocument<JsonApiResource>>(
+              `/v1/apps/${appId}/appPriceSchedule`,
+            );
+            const scheduleId = sched.data?.id ?? appId;
+            return client.get<JsonApiDocument<JsonApiResource[]>>(
+              `/v1/appPriceSchedules/${scheduleId}/manualPrices`,
+              {
+                include: "appPricePoint,territory",
+                limit: 20,
+              },
+            );
+          })(),
+          client.get<JsonApiDocument<JsonApiResource>>(`/v1/apps/${appId}/appAvailabilityV2`, {
             include: "territoryAvailabilities",
           }),
           client.get<JsonApiDocument<JsonApiResource[]>>(

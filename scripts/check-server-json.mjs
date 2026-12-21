@@ -8,8 +8,16 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
 const srv = JSON.parse(readFileSync(resolve(ROOT, "server.json"), "utf8"));
+const serverTs = readFileSync(resolve(ROOT, "src/server.ts"), "utf8");
 
 const errors = [];
+
+const hardcodedVerMatch = serverTs.match(/SERVER_VERSION\s*=\s*["']([^"']+)["']/);
+if (hardcodedVerMatch && hardcodedVerMatch[1] !== pkg.version) {
+  errors.push(
+    `src/server.ts hardcoded SERVER_VERSION (${hardcodedVerMatch[1]}) !== package.json version (${pkg.version})`,
+  );
+}
 
 if (!srv.$schema?.includes("static.modelcontextprotocol.io/schemas/")) {
   errors.push("server.json missing official static.modelcontextprotocol.io $schema URL");

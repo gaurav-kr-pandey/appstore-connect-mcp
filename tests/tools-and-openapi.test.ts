@@ -1,23 +1,27 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AscTokenManager } from "../src/auth/jwt.js";
+import { runDoctorCli } from "../src/cli/doctor.js";
 import { AscHttpClient, type JsonApiDocument } from "../src/client/http.js";
 import { loadConfig } from "../src/config.js";
 import {
   describeOperation,
   getSpecSummary,
   getTypedFileToolHint,
+  loadOpenApiIndex,
   matchOperation,
   nearestOperations,
   searchOperations,
   validateApiPath,
 } from "../src/openapi/index.js";
 import { PolicyConfigSchema } from "../src/policy/config.js";
-import { collectAllToolSpecs, createAppStoreConnectServer } from "../src/server.js";
+import { collectAllToolSpecs, createAppStoreConnectServer, SERVER_VERSION } from "../src/server.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 import type { ProgressReporter, RegisteredToolSpec, ToolContext } from "../src/tools/types.js";
 
@@ -1022,18 +1026,23 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
       if (p === "/v1/appStoreVersionLocalizations/vl-1/appPreviewSets") {
         return { body: { data: [] } };
       }
-      if (p === "/v1/appAssetLibraryReferenceData") {
+      if (p === "/v1/appAssetLibraryRefData") {
         return {
           body: {
-            data: {
-              type: "appAssetLibraryReferenceData",
-              id: "ref",
-              attributes: { APP_SCREENSHOT: { maxCount: 10 } },
-            },
+            data: [
+              {
+                type: "appAssetLibraryRefData",
+                id: "ref-1",
+                attributes: {
+                  placementTypes: ["APP_SCREENSHOT", "APP_PREVIEW"],
+                  imageSpecs: [{ maxCount: 10 }],
+                },
+              },
+            ],
           },
         };
       }
-      if (p === "/v1/appPriceSchedules/1234567890") {
+      if (p === "/v1/apps/1234567890/appPriceSchedule") {
         return {
           body: {
             data: {
@@ -1065,7 +1074,7 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
           },
         };
       }
-      if (p === "/v2/appAvailabilities/1234567890") {
+      if (p === "/v1/apps/1234567890/appAvailabilityV2") {
         return {
           body: {
             data: {
@@ -1097,6 +1106,11 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
                 type: "reviewSubmissionItems",
                 id: "rsi-1",
                 attributes: { state: "READY_FOR_REVIEW" },
+                relationships: {
+                  inAppPurchaseVersion: {
+                    data: { type: "inAppPurchaseVersions", id: "iapv-441" },
+                  },
+                },
               },
             ],
           },
@@ -1204,11 +1218,15 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
         await byName("asc_get_pricing_and_availability").handler({}, context, noopProgress),
       ).baseTerritory,
     ).toBe("USA");
-    expect(
-      parseToolPayload(
-        await byName("asc_list_review_submissions").handler({}, context, noopProgress),
-      ).count,
-    ).toBe(1);
+    const subsPayload = parseToolPayload(
+      await byName("asc_list_review_submissions").handler({}, context, noopProgress),
+    );
+    expect(subsPayload.count).toBe(1);
+    const subItems = (
+      subsPayload.submissions as Array<{ items: Array<Record<string, unknown>> }>
+    )[0]?.items;
+    expect(subItems?.[0]?.inAppPurchaseVersionId).toBe("iapv-441");
+    expect(subItems?.[0]?.inAppPurchaseId).toBe("iapv-441");
     expect(
       parseToolPayload(await byName("asc_get_testflight_config").handler({}, context, noopProgress))
         .localizations,
@@ -1242,5 +1260,292 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
     );
     expect(docRes.healthy).toBe(false);
     expect(Array.isArray(docRes.checks)).toBe(true);
+  });
+
+  it("exercises growth, IAP, encryption read tools, SERVER_VERSION sync, and doctor CLI", async () => {
+    const pkgJson = JSON.parse(
+      readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../package.json"), "utf8"),
+    ) as { version: string };
+    expect(SERVER_VERSION).toBe(pkgJson.version);
+
+    const observedRequests: Array<{ path: string; search: URLSearchParams }> = [];
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const tm = new AscTokenManager({
+      issuerId: "00000000-0000-4000-8000-000000000004",
+      keyId: "GROWTHTST1",
+      privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      privateKeySource: "env",
+    });
+    const gzTsv = gzipSync(Buffer.from("Provider\tUnits\tDeveloper Proceeds\nAPPLE\t4\t20.00\n"));
+
+    const client = new AscHttpClient(tm, {
+      baseUrl: "https://api.appstoreconnect.apple.com",
+      readOnly: true,
+      sleepImpl: async () => {},
+      fetchImpl: (async (input: string | URL) => {
+        const url = new URL(String(input));
+        observedRequests.push({ path: url.pathname, search: url.searchParams });
+        if (url.pathname === "/v1/salesReports" || url.pathname === "/v1/financeReports") {
+          return new Response(gzTsv, {
+            status: 200,
+            headers: { "content-type": "application/a-gzip" },
+          });
+        }
+        if (url.pathname.endsWith("/analyticsReportRequests")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "analyticsReportRequests",
+                  id: "arr-1",
+                  attributes: { accessType: "ONGOING", stoppedDueToInactivity: false },
+                },
+              ],
+              included: [
+                {
+                  type: "analyticsReports",
+                  id: "rep-1",
+                  attributes: { name: "App Store Engagement", category: "APP_STORE_ENGAGEMENT" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.pathname.endsWith("/accessibilityDeclarations")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "accessibilityDeclarations",
+                  id: "acc-1",
+                  attributes: { deviceFamily: "MAC", supportsDarkInterface: true },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.pathname === "/v1/nominations") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "nominations",
+                  id: "nom-1",
+                  attributes: { name: "Launch Pitch", type: "APP_LAUNCH", state: "DRAFT" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.pathname.endsWith("/promotedPurchases")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "promotedPurchases",
+                  id: "promo-1",
+                  attributes: { visibleForAllUsers: true, enabled: true, state: "APPROVED" },
+                  relationships: { inAppPurchaseV2: { data: { id: "iap-1" } } },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.pathname.endsWith("/pricePoints")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "inAppPurchasePricePoints",
+                  id: "ipp-0",
+                  attributes: { customerPrice: "0.0" },
+                },
+                {
+                  type: "inAppPurchasePricePoints",
+                  id: "ipp-15",
+                  attributes: { customerPrice: "14.99", proceeds: "12.74" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.pathname.endsWith("/appEncryptionDeclarations")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "appEncryptionDeclarations",
+                  id: "enc-1",
+                  attributes: { usesEncryption: false, exempt: true, platform: "MAC_OS" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+
+    const { registry, context } = createAppStoreConnectServer({
+      config: loadConfig({
+        ASC_TOOLSETS: "all",
+        ASC_DEFAULT_APP_ID: "1234567890",
+        ASC_VENDOR_NUMBER: "88001122",
+      }),
+      client,
+    });
+    const byName = (n: string) => getTool(registry, n);
+
+    const sales = parseToolPayload(
+      await byName("asc_get_sales_report").handler(
+        { reportDate: "2026-12-01" },
+        context,
+        noopProgress,
+      ),
+    );
+    expect((sales.summary as { totalUnits: number }).totalUnits).toBe(4);
+
+    const fin = parseToolPayload(
+      await byName("asc_get_finance_report").handler(
+        { reportDate: "2026-11" },
+        context,
+        noopProgress,
+      ),
+    );
+    expect(fin.totalRows).toBe(1);
+
+    const analytics = parseToolPayload(
+      await byName("asc_get_analytics_summary").handler({}, context, noopProgress),
+    );
+    expect((analytics.reports as unknown[]).length).toBe(1);
+
+    const acc = parseToolPayload(
+      await byName("asc_list_accessibility_declarations").handler({}, context, noopProgress),
+    );
+    expect(acc.count).toBe(1);
+
+    // Zero-arg asc_list_nominations MUST send required filter[state]
+    const noms = parseToolPayload(
+      await byName("asc_list_nominations").handler({}, context, noopProgress),
+    );
+    expect(noms.count).toBe(1);
+    const nomReq = observedRequests.find((r) => r.path === "/v1/nominations");
+    expect(nomReq?.search.get("filter[state]")).toBe("DRAFT,SUBMITTED,ARCHIVED");
+
+    // asc_list_promoted_iaps MUST NOT send invalid promotionImages include
+    const promos = parseToolPayload(
+      await byName("asc_list_promoted_iaps").handler({}, context, noopProgress),
+    );
+    expect(promos.count).toBe(1);
+    const promoReq = observedRequests.find((r) => r.path.endsWith("/promotedPurchases"));
+    expect(promoReq?.search.get("include")).toBe("inAppPurchaseV2,subscription");
+
+    const iapPts = parseToolPayload(
+      await byName("asc_list_iap_price_points").handler(
+        { iapId: "iap-1", nearAmount: 14.99, nearCount: 1 },
+        context,
+        noopProgress,
+      ),
+    );
+    expect((iapPts.pricePoints as Array<{ id: string }>)[0]?.id).toBe("ipp-15");
+
+    const enc = parseToolPayload(
+      await byName("asc_get_encryption_declarations").handler({}, context, noopProgress),
+    );
+    expect(enc.count).toBe(1);
+
+    // Doctor CLI returns exit code 1 cleanly when credentials are absent
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const prevIssuer = process.env.ASC_ISSUER_ID;
+      delete process.env.ASC_ISSUER_ID;
+      const exitCode = await runDoctorCli();
+      if (prevIssuer !== undefined) process.env.ASC_ISSUER_ID = prevIssuer;
+      expect(exitCode).toBe(1);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it("verifies every HTTP endpoint, required query filter, and include/sort enum across all 18 domain files against Apple OpenAPI v4.6.1", () => {
+    loadOpenApiIndex();
+    const domainsDir = resolve(dirname(fileURLToPath(import.meta.url)), "../src/domains");
+    const files = readdirSync(domainsDir).filter((f) => f.endsWith(".ts"));
+    const callPattern =
+      /client\.(get|post|patch|delete|getGzippedReport|paginate)\s*(?:<[^(;]*>)?\s*\(\s*(?:\{\s*path:\s*)?["'`]([/]v[1-4][/][^"'`]+)["'`]\s*(?:,\s*(?:query:\s*)?\{([\s\S]*?)\})?/g;
+
+    let checkedCalls = 0;
+    for (const file of files) {
+      const src = readFileSync(join(domainsDir, file), "utf8");
+      for (const match of src.matchAll(callPattern)) {
+        const fn = match[1];
+        const rawPath = (match[2] ?? "")
+          .replace(/\$\{resourceType\}/g, "appScreenshots")
+          .replace(/\$\{[^}]+\}/g, "ID");
+        const queryBlock = match[3] ?? "";
+        const method =
+          fn === "get" || fn === "getGzippedReport" || fn === "paginate"
+            ? "GET"
+            : (fn?.toUpperCase() as "POST" | "PATCH" | "DELETE");
+
+        const op = matchOperation(method, rawPath);
+        expect(op, `${file}: ${method} ${rawPath} must exist in Apple OpenAPI`).toBeDefined();
+        if (!op) continue;
+        checkedCalls += 1;
+
+        if (method === "GET") {
+          const allowedParams = new Map(op.params.map((p) => [p.name, p]));
+          const passedKeys = new Set<string>();
+
+          if (queryBlock) {
+            for (const km of queryBlock.matchAll(
+              /(?:["']([^"']+)["']|\b(include|sort|limit)\b)\s*:/g,
+            )) {
+              const key = km[1] || km[2] || "";
+              passedKeys.add(key);
+              expect(
+                allowedParams.has(key),
+                `${file}: ${method} ${op.path} invalid query param '${key}'`,
+              ).toBe(true);
+
+              if (key === "include" || key === "sort") {
+                const afterKey = queryBlock.slice((km.index ?? 0) + km[0].length);
+                const lit = afterKey.match(/^\s*["']([^"']+)["']/);
+                const allowedEnum = allowedParams.get(key)?.enum ?? [];
+                if (lit?.[1] && allowedEnum.length > 0) {
+                  const vals =
+                    key === "include" ? lit[1].split(",").map((s) => s.trim()) : [lit[1]];
+                  for (const v of vals) {
+                    expect(
+                      allowedEnum,
+                      `${file}: ${method} ${op.path} invalid ${key} value '${v}'`,
+                    ).toContain(v);
+                  }
+                }
+              }
+            }
+          }
+
+          for (const p of op.params) {
+            if (p.in === "query" && p.required) {
+              expect(
+                passedKeys.has(p.name),
+                `${file}: ${method} ${op.path} missing required query param '${p.name}'`,
+              ).toBe(true);
+            }
+          }
+        }
+      }
+    }
+    expect(checkedCalls).toBeGreaterThanOrEqual(45);
   });
 });

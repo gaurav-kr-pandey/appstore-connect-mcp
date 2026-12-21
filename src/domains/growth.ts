@@ -327,10 +327,14 @@ export function createGrowthReadTools(): RegisteredToolSpec[] {
         openWorldHint: true,
       },
       inputSchema: {
+        appId: z
+          .string()
+          .optional()
+          .describe("Optional App Store Connect app ID to filter nominations by related app."),
         state: z
           .enum(["DRAFT", "SUBMITTED", "ARCHIVED"])
           .optional()
-          .describe("Optional nomination state filter."),
+          .describe("Optional nomination state filter (defaults to all states)."),
         limit: z
           .number()
           .int()
@@ -341,8 +345,11 @@ export function createGrowthReadTools(): RegisteredToolSpec[] {
       },
       async handler(args, ctx) {
         const client = ctx.getClient();
+        const stateFilter = (args.state as string | undefined) ?? "DRAFT,SUBMITTED,ARCHIVED";
+        const relatedAppId = (args.appId as string | undefined)?.trim() || undefined;
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>("/v1/nominations", {
-          "filter[state]": args.state as string | undefined,
+          "filter[state]": stateFilter,
+          "filter[relatedApps]": relatedAppId,
           limit: (args.limit as number | undefined) ?? 25,
         });
         const nominations = (Array.isArray(doc.data) ? doc.data : []).map((n) => ({
