@@ -15,6 +15,16 @@ updates:
       prod-patch:
         dependency-type: "production"
         update-types: ["patch"]
+    ignore:
+      # Vitest 5+ drops Node 20 support (requires Node 22+); keep Node >=20 compatibility pinned
+      - dependency-name: "vitest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitest/coverage-v8"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     labels:
       - "dependencies"
 

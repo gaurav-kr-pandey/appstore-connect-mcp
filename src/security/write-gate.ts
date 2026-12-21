@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, existsSync, mkdirSync } from "node:fs";
+import { closeSync, fchmodSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { redactSecrets, redactString } from "./redactor.js";
 
@@ -54,18 +54,19 @@ export class WriteAuditLogger {
     });
     const line = `${JSON.stringify(safeEntry)}\n`;
     try {
-      const dir = dirname(this.filePath);
-      if (!existsSync(dir)) {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-      }
-      const existed = existsSync(this.filePath);
-      appendFileSync(this.filePath, line, { encoding: "utf8", mode: 0o600 });
-      if (!existed && process.platform !== "win32") {
-        try {
-          chmodSync(this.filePath, 0o600);
-        } catch {
-          // Best-effort permission tightening
+      mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
+      const fd = openSync(this.filePath, "a", 0o600);
+      try {
+        if (process.platform !== "win32") {
+          try {
+            fchmodSync(fd, 0o600);
+          } catch {
+            // Best-effort permission tightening on open descriptor
+          }
         }
+        writeSync(fd, line, undefined, "utf8");
+      } finally {
+        closeSync(fd);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

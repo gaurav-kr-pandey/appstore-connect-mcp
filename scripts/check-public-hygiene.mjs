@@ -45,7 +45,7 @@ const FORBIDDEN_PATTERNS = [
   },
   {
     name: "Direct undocumented Apple Iris web API URL",
-    regex: /appstoreconnect\.apple\.com\/iris\/v\d+/i,
+    match: (text) => text.toLowerCase().includes("appstoreconnect.apple.com/iris/"),
   },
   {
     name: "Hardcoded bearer / GitHub / npm / cloud secret token",
@@ -98,7 +98,8 @@ for (const { full, rel } of files) {
   if (rel === "scripts/check-public-hygiene.mjs") continue;
   const content = readFileSync(full, "utf8");
   for (const rule of FORBIDDEN_PATTERNS) {
-    if (rule.regex.test(content)) {
+    const hit = rule.match ? rule.match(content) : rule.regex.test(content);
+    if (hit) {
       findings.push(`${rel}: matched forbidden pattern [${rule.name}]`);
     }
   }
