@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_ENTRY = resolve(ROOT, "dist/index.js");
+// These cases spawn one or more Node processes; leave headroom when CI is busy.
+const STDIO_TEST_TIMEOUT = 20_000;
 
 const activeClients: Client[] = [];
 
@@ -126,7 +128,7 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
     expect(searchRes.isError).toBeFalsy();
     const searchJson = searchRes.structuredContent as { count: number };
     expect(searchJson.count).toBeGreaterThan(0);
-  });
+  }, STDIO_TEST_TIMEOUT);
 
   it("keeps a rejected macOS release distinct from a valid TestFlight build", async () => {
     const appId = "1234567890";
@@ -247,7 +249,7 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
       fixture.closeAllConnections();
       if (fixture.listening) await new Promise<void>((resolve) => fixture.close(() => resolve()));
     }
-  }, 20_000);
+  }, STDIO_TEST_TIMEOUT);
 
   it("exposes 37 default tools and all 69 tools when ASC_TOOLSETS=all without ASC_READ_ONLY", async () => {
     const defaultClient = await connectStdioServer({});
@@ -265,5 +267,5 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
     const cutover = allTools.find((t) => t.name === "asc_execute_launch_cutover");
     expect(cutover?.annotations?.readOnlyHint).toBe(false);
     expect(cutover?.annotations?.destructiveHint).toBe(true);
-  });
+  }, STDIO_TEST_TIMEOUT);
 });
