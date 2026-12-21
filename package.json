@@ -1,6 +1,6 @@
 {
   "name": "@gaurav-kr-pandey/appstore-connect-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Security-hardened, policy-aware Model Context Protocol (MCP) server for Apple App Store Connect API v1-v4.6+ with one-call store audits, App Review guardrails, OpenAPI escape hatch, and prompt-injection defense.",
   "license": "MIT",
   "type": "module",
@@ -35,6 +35,7 @@
     "schemas",
     "server.json",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "SECURITY.md"
   ],

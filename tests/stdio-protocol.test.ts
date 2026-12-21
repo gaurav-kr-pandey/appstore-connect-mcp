@@ -125,20 +125,21 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
     expect(searchJson.count).toBeGreaterThan(0);
   });
 
-  it("exposes asc_api_mutate when ASC_READ_ONLY is unset", async () => {
-    const client = await connectStdioServer({
-      ASC_TOOLSETS: "api",
-    });
+  it("exposes 37 default tools and all 69 tools when ASC_TOOLSETS=all without ASC_READ_ONLY", async () => {
+    const defaultClient = await connectStdioServer({});
+    const { tools: defaultTools } = await defaultClient.listTools();
+    expect(defaultTools).toHaveLength(37);
 
-    const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual([
-      "asc_api_search",
-      "asc_api_describe",
-      "asc_api_get",
-      "asc_api_mutate",
-    ]);
-    const mutate = tools.find((t) => t.name === "asc_api_mutate");
+    const allClient = await connectStdioServer({ ASC_TOOLSETS: "all" });
+    const { tools: allTools } = await allClient.listTools();
+    expect(allTools).toHaveLength(69);
+
+    const mutate = allTools.find((t) => t.name === "asc_api_mutate");
     expect(mutate?.annotations?.readOnlyHint).toBe(false);
     expect(mutate?.annotations?.destructiveHint).toBe(true);
+
+    const cutover = allTools.find((t) => t.name === "asc_execute_launch_cutover");
+    expect(cutover?.annotations?.readOnlyHint).toBe(false);
+    expect(cutover?.annotations?.destructiveHint).toBe(true);
   });
 });

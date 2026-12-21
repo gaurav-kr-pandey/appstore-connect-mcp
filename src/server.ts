@@ -5,14 +5,22 @@ import { AscHttpClient } from "./client/http.js";
 import { loadConfig, type ServerConfig } from "./config.js";
 import { createApiEscapeHatchTools } from "./domains/api.js";
 import { createAppsReadTools } from "./domains/apps.js";
+import { createAppsWriteTools } from "./domains/apps-write.js";
 import { createAuditTools } from "./domains/audit.js";
 import { createGrowthReadTools } from "./domains/growth.js";
+import { createGrowthWriteTools } from "./domains/growth-write.js";
 import { createIapReadTools } from "./domains/iap.js";
+import { createIapWriteTools } from "./domains/iap-write.js";
 import { createMediaReadTools } from "./domains/media.js";
+import { createMediaWriteTools } from "./domains/media-write.js";
 import { createPricingReadTools } from "./domains/pricing.js";
+import { createPricingWriteTools } from "./domains/pricing-write.js";
 import { createReviewsReadTools } from "./domains/reviews.js";
+import { createReviewsWriteTools } from "./domains/reviews-write.js";
 import { createTestFlightReadTools } from "./domains/testflight.js";
+import { createTestFlightWriteTools } from "./domains/testflight-write.js";
 import { createVersionsReadTools } from "./domains/versions.js";
+import { createVersionsWriteTools } from "./domains/versions-write.js";
 import { loadPolicyConfig, type PolicyConfig } from "./policy/config.js";
 import { registerResourcesAndPrompts } from "./primitives/index.js";
 import { WriteAuditLogger } from "./security/write-gate.js";
@@ -20,7 +28,7 @@ import { ToolRegistry } from "./tools/registry.js";
 import type { RegisteredToolSpec, ToolContext } from "./tools/types.js";
 
 export const SERVER_NAME = "appstore-connect-mcp";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.2.0";
 
 export interface CreateServerOptions {
   config?: ServerConfig;
@@ -32,13 +40,21 @@ export function collectAllToolSpecs(): RegisteredToolSpec[] {
   return [
     ...createAuditTools(),
     ...createAppsReadTools(),
+    ...createAppsWriteTools(),
     ...createVersionsReadTools(),
+    ...createVersionsWriteTools(),
     ...createTestFlightReadTools(),
+    ...createTestFlightWriteTools(),
     ...createMediaReadTools(),
+    ...createMediaWriteTools(),
     ...createIapReadTools(),
+    ...createIapWriteTools(),
     ...createPricingReadTools(),
+    ...createPricingWriteTools(),
     ...createReviewsReadTools(),
+    ...createReviewsWriteTools(),
     ...createGrowthReadTools(),
+    ...createGrowthWriteTools(),
     ...createApiEscapeHatchTools(),
   ];
 }

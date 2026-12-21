@@ -1,0 +1,130 @@
+import { open } from "node:fs/promises";
+import type { AscHttpClient, JsonApiDocument, JsonApiResource } from "../client/http.js";
+import type { ProgressReporter } from "../tools/types.js";
+
+export interface AppleUploadOperation {
+  method?: string;
+  url: string;
+  length: number;
+  offset: number;
+  requestHeaders?: Array<{ name: string; value: string }>;
+}
+
+/**
+ * Streams exact byte slices from a local file and uploads each chunk to Apple's presigned URLs
+ * without attaching Apple JWT credentials and without buffering huge .pkg/.ipa files in memory.
+ */
+export async function executeUploadOperations(args: {
+  client: AscHttpClient;
+  filePath: string;
+  uploadOperations: AppleUploadOperation[];
+  progress?: ProgressReporter;
+  label?: string;
+}): Promise<{ chunksUploaded: number; totalBytes: number }> {
+  const { client, filePath, uploadOperations, progress } = args;
+  if (!Array.isArray(uploadOperations) || uploadOperations.length === 0) {
+    throw new Error("Apple returned zero uploadOperations for reserved asset.");
+  }
+
+  const label = args.label ?? "asset";
+  const handle = await open(filePath, "r");
+  let totalBytes = 0;
+
+  try {
+    for (let i = 0; i < uploadOperations.length; i++) {
+      const op = uploadOperations[i];
+      if (!op) continue;
+      const chunkBuf = Buffer.alloc(op.length);
+      const { bytesRead } = await handle.read(chunkBuf, 0, op.length, op.offset);
+      const slice = bytesRead === op.length ? chunkBuf : chunkBuf.subarray(0, bytesRead);
+
+      const headers: Record<string, string> = {};
+      for (const h of op.requestHeaders ?? []) {
+        headers[h.name] = h.value;
+      }
+
+      await client.putPresignedChunk(op.url, headers, slice, 120_000);
+      totalBytes += bytesRead;
+      if (progress) {
+        await progress.report(
+          i + 1,
+          uploadOperations.length,
+          `Uploaded ${label} chunk ${i + 1}/${uploadOperations.length} (${bytesRead} bytes)`,
+        );
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+
+  return { chunksUploaded: uploadOperations.length, totalBytes };
+}
+
+export interface DeliveryPollResult {
+  state: string;
+  polls: number;
+  errors: unknown[];
+  resource: JsonApiResource;
+}
+
+/**
+ * Polls an Apple media/screenshot/build-upload-file resource until assetDeliveryState reaches COMPLETE
+ * or enters a terminal FAILED state.
+ */
+export async function pollAssetDeliveryState(args: {
+  client: AscHttpClient;
+  getPath: string;
+  timeoutSeconds?: number;
+  intervalSeconds?: number;
+  progress?: ProgressReporter;
+  label?: string;
+}): Promise<DeliveryPollResult> {
+  const timeoutMs = (args.timeoutSeconds ?? 180) * 1000;
+  const intervalMs = (args.intervalSeconds ?? 3) * 1000;
+  const deadline = Date.now() + timeoutMs;
+  const label = args.label ?? args.getPath;
+  let polls = 0;
+
+  while (true) {
+    polls += 1;
+    const doc = await args.client.get<JsonApiDocument<JsonApiResource>>(args.getPath);
+    const resource = doc.data;
+    if (!resource) {
+      throw new Error(`Resource not found while polling delivery state: ${args.getPath}`);
+    }
+
+    const delivery = (resource.attributes?.assetDeliveryState ?? {}) as {
+      state?: string;
+      errors?: unknown[];
+    };
+    const state = String(delivery.state ?? "UNKNOWN");
+    const errors = Array.isArray(delivery.errors) ? delivery.errors : [];
+
+    if (args.progress) {
+      await args.progress.report(polls, undefined, `Processing ${label}: ${state}`);
+    }
+
+    if (state === "COMPLETE") {
+      if (errors.length > 0) {
+        throw new Error(
+          `Asset reached COMPLETE with Apple validation errors: ${JSON.stringify(errors)}`,
+        );
+      }
+      return { state, polls, errors, resource };
+    }
+
+    if (state === "FAILED") {
+      throw new Error(
+        `Apple asset processing FAILED for ${label}: ${JSON.stringify(errors.length > 0 ? errors : resource.attributes)}`,
+      );
+    }
+
+    if (Date.now() + intervalMs > deadline) {
+      throw new Error(
+        `Timed out waiting for ${label} delivery state to reach COMPLETE (last state: ${state} after ${polls} poll(s)).`,
+      );
+    }
+
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}

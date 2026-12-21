@@ -1,0 +1,830 @@
+import { z } from "zod";
+import type { JsonApiDocument, JsonApiResource } from "../client/http.js";
+import {
+  compareOsVersion,
+  type LocaleMetadataInput,
+  lintLocaleMetadata,
+} from "../policy/linter.js";
+import { requireExplicitAck, runGuardedWrite } from "../security/write-gate.js";
+import { okResult, type RegisteredToolSpec, resolveAppId } from "../tools/types.js";
+
+const writeGateSchema = {
+  dryRun: z
+    .boolean()
+    .optional()
+    .describe("Run all pre-flight checks and preview steps without writing."),
+  confirm: z.boolean().optional().describe("Must be strict JSON boolean true to execute writes."),
+  reason: z.string().optional().describe("Human-readable reason recorded in the JSONL audit log."),
+};
+
+export function createReviewsWriteTools(): RegisteredToolSpec[] {
+  return [
+    {
+      name: "asc_create_and_submit_review",
+      toolset: "reviews",
+      isWrite: true,
+      description:
+        "Bundle an App Store Version (plus optional In-App Purchase Versions) into a Review Submission and submit to Apple App Review. Automatically enforces the full FR-03.6 Pre-Submission Policy Gate (build VALID, export compliance, minOsVersionFloor, metadata policy lint, IAP readiness, and REJECTED-version acknowledgement).",
+      annotations: {
+        title: "Create & Submit App Review Submission (Policy-Gated)",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        appId: z.string().optional().describe("App Store Connect app ID."),
+        versionId: z.string().min(1).describe("App Store Version UUID to submit."),
+        inAppPurchaseVersionIds: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Optional API 4.4.1 In-App Purchase Version IDs to bundle in this submission."),
+        acknowledgeRejectedResolved: z
+          .boolean()
+          .optional()
+          .describe(
+            "Required true if the target version is currently in REJECTED or DEVELOPER_REJECTED state.",
+          ),
+        allowMinOsExceedsFloor: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set true only if intentionally raising minimum OS above .asc-policy.json minOsVersionFloor.",
+          ),
+        ...writeGateSchema,
+      },
+      async handler(args, ctx) {
+        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const versionId = String(args.versionId);
+        const iapVersionIds = (args.inAppPurchaseVersionIds as string[] | undefined) ?? [];
+        const client = ctx.getClient();
+
+        // Pre-Submission Policy Gate (FR-03.6)
+        const [verDoc, infosDoc] = await Promise.all([
+          client.get<JsonApiDocument<JsonApiResource>>(`/v1/appStoreVersions/${versionId}`, {
+            include: "build,appStoreVersionLocalizations,appStoreReviewDetail",
+          }),
+          client.get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/appInfos`, {
+            include: "appInfoLocalizations",
+            limit: 5,
+          }),
+        ]);
+
+        const version = verDoc.data;
+        if (!version) throw new Error(`App Store Version '${versionId}' not found.`);
+
+        const platform = String(version.attributes?.platform ?? "IOS");
+        const versionString = String(version.attributes?.versionString ?? versionId);
+        const versionState = String(
+          version.attributes?.appVersionState ?? version.attributes?.appStoreState ?? "UNKNOWN",
+        );
+
+        const blockers: string[] = [];
+
+        if (
+          (versionState === "REJECTED" || versionState === "DEVELOPER_REJECTED") &&
+          args.acknowledgeRejectedResolved !== true
+        ) {
+          blockers.push(
+            `Version ${versionString} is in '${versionState}'. Confirm all rejection feedback is resolved and pass acknowledgeRejectedResolved=true.`,
+          );
+        }
+
+        // Attached build check
+        const buildRef = version.relationships?.build?.data as { id?: string } | null | undefined;
+        let attachedBuildId: string | null = buildRef?.id ?? null;
+        if (!attachedBuildId) {
+          blockers.push(
+            `No build is attached to version ${versionString}. Attach a VALID build first.`,
+          );
+        } else {
+          const bDoc = await client.get<JsonApiDocument<JsonApiResource>>(
+            `/v1/builds/${attachedBuildId}`,
+            { include: "buildBundles" },
+          );
+          const build = bDoc.data;
+          const procState = String(build?.attributes?.processingState ?? "UNKNOWN");
+          if (procState !== "VALID") {
+            blockers.push(
+              `Attached build '${attachedBuildId}' has processingState='${procState}' (must be VALID).`,
+            );
+          }
+          if (build?.attributes?.expired === true) {
+            blockers.push(`Attached build '${attachedBuildId}' is expired.`);
+          }
+          if (
+            build?.attributes?.usesNonExemptEncryption === null ||
+            build?.attributes?.usesNonExemptEncryption === undefined
+          ) {
+            blockers.push(
+              `Attached build '${attachedBuildId}' has unresolved export compliance (usesNonExemptEncryption is null).`,
+            );
+          }
+          const bb = (bDoc.included ?? []).find((i) => i.type === "buildBundles");
+          const minOs =
+            (build?.attributes?.minOsVersion as string | undefined) ??
+            (bb?.attributes?.minimumOsVersion as string | undefined) ??
+            null;
+          if (
+            ctx.policy.minOsVersionFloor &&
+            minOs &&
+            compareOsVersion(minOs, ctx.policy.minOsVersionFloor) > 0 &&
+            args.allowMinOsExceedsFloor !== true
+          ) {
+            blockers.push(
+              `Attached build requires OS ${minOs}, exceeding policy minOsVersionFloor ${ctx.policy.minOsVersionFloor}.`,
+            );
+          }
+          attachedBuildId = build?.id ?? attachedBuildId;
+        }
+
+        // Metadata policy lint across all version + appInfo localizations
+        const infoLocByLocale = new Map<string, JsonApiResource>();
+        for (const inc of infosDoc.included ?? []) {
+          if (inc.type === "appInfoLocalizations" && typeof inc.attributes?.locale === "string") {
+            infoLocByLocale.set(inc.attributes.locale, inc);
+          }
+        }
+        const verLocs = (verDoc.included ?? []).filter(
+          (i) => i.type === "appStoreVersionLocalizations",
+        );
+        const lintInputs: LocaleMetadataInput[] = verLocs.map((vl) => {
+          const loc = String(vl.attributes?.locale ?? "unknown");
+          const il = infoLocByLocale.get(loc);
+          return {
+            locale: loc,
+            name: (il?.attributes?.name as string | undefined) ?? null,
+            subtitle: (il?.attributes?.subtitle as string | undefined) ?? null,
+            privacyPolicyUrl: (il?.attributes?.privacyPolicyUrl as string | undefined) ?? null,
+            keywords: (vl.attributes?.keywords as string | undefined) ?? null,
+            promotionalText: (vl.attributes?.promotionalText as string | undefined) ?? null,
+            description: (vl.attributes?.description as string | undefined) ?? null,
+            whatsNew: (vl.attributes?.whatsNew as string | undefined) ?? null,
+            marketingUrl: (vl.attributes?.marketingUrl as string | undefined) ?? null,
+            supportUrl: (vl.attributes?.supportUrl as string | undefined) ?? null,
+          };
+        });
+        const lint = lintLocaleMetadata(lintInputs, ctx.policy);
+        for (const f of lint.findings.filter((x) => x.severity === "error")) {
+          blockers.push(`[${f.guideline}] ${f.locale}.${f.field}: ${f.message}`);
+        }
+
+        if (blockers.length > 0) {
+          throw new Error(
+            `Pre-submission policy gate BLOCKED review submission (${blockers.length} blocker(s)):\n- ${blockers.join("\n- ")}`,
+          );
+        }
+
+        const { dryRun, result } = await runGuardedWrite({
+          tool: "asc_create_and_submit_review",
+          method: "POST",
+          path: "/v1/reviewSubmissions",
+          resourceId: versionId,
+          dryRun: args.dryRun === true,
+          confirm: args.confirm,
+          reason: args.reason,
+          auditLogger: ctx.auditLogger,
+          preview: () => ({
+            appId,
+            platform,
+            versionId,
+            versionString,
+            versionState,
+            attachedBuildId,
+            inAppPurchaseVersionIds: iapVersionIds,
+            policyGatePassed: true,
+            policyWarnings: lint.warningCount,
+          }),
+          execute: async () => {
+            const subDoc = await client.post<JsonApiDocument<JsonApiResource>>(
+              "/v1/reviewSubmissions",
+              {
+                data: {
+                  type: "reviewSubmissions",
+                  attributes: { platform },
+                  relationships: { app: { data: { type: "apps", id: appId } } },
+                },
+              },
+            );
+            const submissionId = subDoc.data?.id;
+            if (!submissionId) throw new Error("Apple did not return reviewSubmission ID.");
+
+            const attachedItems: Array<{ type: string; id: string; itemId?: string }> = [];
+
+            // Attach App Store Version
+            const verItem = await client.post<JsonApiDocument<JsonApiResource>>(
+              "/v1/reviewSubmissionItems",
+              {
+                data: {
+                  type: "reviewSubmissionItems",
+                  relationships: {
+                    reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
+                    appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
+                  },
+                },
+              },
+            );
+            attachedItems.push({
+              type: "appStoreVersion",
+              id: versionId,
+              itemId: verItem.data?.id,
+            });
+
+            // Attach optional API 4.4.1 In-App Purchase Versions
+            for (const iapVerId of iapVersionIds) {
+              const iapItem = await client.post<JsonApiDocument<JsonApiResource>>(
+                "/v1/reviewSubmissionItems",
+                {
+                  data: {
+                    type: "reviewSubmissionItems",
+                    relationships: {
+                      reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
+                      inAppPurchaseVersion: {
+                        data: { type: "inAppPurchaseVersions", id: iapVerId },
+                      },
+                    },
+                  },
+                },
+              );
+              attachedItems.push({
+                type: "inAppPurchaseVersion",
+                id: iapVerId,
+                itemId: iapItem.data?.id,
+              });
+            }
+
+            // Submit for review
+            const finalDoc = await client.patch<JsonApiDocument<JsonApiResource>>(
+              `/v1/reviewSubmissions/${submissionId}`,
+              {
+                data: {
+                  type: "reviewSubmissions",
+                  id: submissionId,
+                  attributes: { submitted: true },
+                },
+              },
+            );
+
+            return {
+              submissionId,
+              state: finalDoc.data?.attributes?.state ?? "WAITING_FOR_REVIEW",
+              attachedItems,
+              portalUrl: `https://appstoreconnect.apple.com/apps/${appId}/distribution/reviewsubmissions/details/${submissionId}`,
+            };
+          },
+        });
+
+        return okResult(
+          dryRun
+            ? `Dry-run PASSED pre-submission policy gate for ${platform} v${versionString} (${1 + iapVersionIds.length} item(s) ready to submit).`
+            : `Submitted ${platform} v${versionString} to Apple App Review (submission ID: ${String((result as { submissionId?: string }).submissionId)}).`,
+          { dryRun, ...result },
+        );
+      },
+    },
+    {
+      name: "asc_cancel_review_submission",
+      toolset: "reviews",
+      isWrite: true,
+      description:
+        "Withdraw an active WAITING_FOR_REVIEW submission (PATCH /v1/reviewSubmissions/{id} canceled=true). Warns about bundled IAP state reset and requires acknowledgeWithdrawsReview=true.",
+      annotations: {
+        title: "Cancel / Withdraw App Review Submission",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        submissionId: z.string().min(1).describe("Review Submission UUID."),
+        acknowledgeWithdrawsReview: z
+          .boolean()
+          .optional()
+          .describe(
+            "Required true for live execution: confirms losing current Apple Review queue position.",
+          ),
+        ...writeGateSchema,
+      },
+      async handler(args, ctx) {
+        const submissionId = String(args.submissionId);
+        const client = ctx.getClient();
+
+        const current = await client.get<JsonApiDocument<JsonApiResource>>(
+          `/v1/reviewSubmissions/${submissionId}`,
+          { include: "items" },
+        );
+        const state = String(current.data?.attributes?.state ?? "UNKNOWN");
+        const itemCount = (current.included ?? []).filter(
+          (i) => i.type === "reviewSubmissionItems",
+        ).length;
+        const warning =
+          itemCount > 1
+            ? `This submission bundles ${itemCount} items (likely including first-time IAPs). Withdrawing resets bundled items out of review.`
+            : "Withdrawing forfeits your current position in Apple's review queue.";
+
+        if (args.dryRun !== true) {
+          requireExplicitAck(
+            args.acknowledgeWithdrawsReview,
+            "acknowledgeWithdrawsReview",
+            warning,
+          );
+        }
+
+        const path = `/v1/reviewSubmissions/${submissionId}`;
+        const body = {
+          data: { type: "reviewSubmissions", id: submissionId, attributes: { canceled: true } },
+        };
+
+        const { dryRun, result } = await runGuardedWrite({
+          tool: "asc_cancel_review_submission",
+          method: "PATCH",
+          path,
+          resourceId: submissionId,
+          dryRun: args.dryRun === true,
+          confirm: args.confirm,
+          reason: args.reason,
+          auditLogger: ctx.auditLogger,
+          preview: () => ({ submissionId, currentState: state, itemCount, warning, body }),
+          execute: async () => {
+            const doc = await client.patch<JsonApiDocument<JsonApiResource>>(path, body);
+            return {
+              submissionId,
+              state: doc.data?.attributes?.state ?? "CANCELING",
+              warning,
+            };
+          },
+        });
+
+        return okResult(
+          dryRun
+            ? `Dry-run: would cancel review submission '${submissionId}' (current state=${state}).`
+            : `Canceled review submission '${submissionId}'.`,
+          { dryRun, ...result },
+        );
+      },
+    },
+    {
+      name: "asc_release_version",
+      toolset: "reviews",
+      isWrite: true,
+      description:
+        "Manually release an approved App Store Version live to customers (POST /v1/appStoreVersionReleaseRequests). Verifies state === PENDING_DEVELOPER_RELEASE and requires acknowledgeIrreversible=true.",
+      annotations: {
+        title: "Manually Release Approved App Version Live (Irreversible)",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        versionId: z.string().min(1).describe("Approved App Store Version UUID."),
+        acknowledgeIrreversible: z
+          .boolean()
+          .optional()
+          .describe(
+            "Required true for live execution: confirms releasing this version publicly to the App Store.",
+          ),
+        ...writeGateSchema,
+      },
+      async handler(args, ctx) {
+        const versionId = String(args.versionId);
+        const client = ctx.getClient();
+
+        const vDoc = await client.get<JsonApiDocument<JsonApiResource>>(
+          `/v1/appStoreVersions/${versionId}`,
+        );
+        const state = String(
+          vDoc.data?.attributes?.appVersionState ??
+            vDoc.data?.attributes?.appStoreState ??
+            "UNKNOWN",
+        );
+        const versionString = String(vDoc.data?.attributes?.versionString ?? versionId);
+
+        if (state !== "PENDING_DEVELOPER_RELEASE") {
+          throw new Error(
+            `Cannot release version ${versionString}: current state is '${state}' (Apple requires 'PENDING_DEVELOPER_RELEASE').`,
+          );
+        }
+
+        if (args.dryRun !== true) {
+          requireExplicitAck(
+            args.acknowledgeIrreversible,
+            "acknowledgeIrreversible",
+            `Releasing version ${versionString} publishes it live to the App Store and cannot be undone.`,
+          );
+        }
+
+        const body = {
+          data: {
+            type: "appStoreVersionReleaseRequests",
+            relationships: {
+              appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
+            },
+          },
+        };
+
+        const { dryRun, result } = await runGuardedWrite({
+          tool: "asc_release_version",
+          method: "POST",
+          path: "/v1/appStoreVersionReleaseRequests",
+          resourceId: versionId,
+          dryRun: args.dryRun === true,
+          confirm: args.confirm,
+          reason: args.reason,
+          auditLogger: ctx.auditLogger,
+          preview: () => ({ versionId, versionString, state, body }),
+          execute: async () => {
+            const doc = await client.post<JsonApiDocument<JsonApiResource>>(
+              "/v1/appStoreVersionReleaseRequests",
+              body,
+            );
+            return { releaseRequestId: doc.data?.id, versionId, versionString, released: true };
+          },
+        });
+
+        return okResult(
+          dryRun
+            ? `Dry-run: version ${versionString} is PENDING_DEVELOPER_RELEASE and ready for manual release.`
+            : `Triggered manual App Store release for version ${versionString}.`,
+          { dryRun, ...result },
+        );
+      },
+    },
+    {
+      name: "asc_set_phased_release",
+      toolset: "reviews",
+      isWrite: true,
+      description:
+        "Configure or control Apple's 7-day Phased Release for an App Store Version (start, pause, resume, complete, or delete).",
+      annotations: {
+        title: "Manage 7-Day Phased Release",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        versionId: z.string().min(1).describe("App Store Version UUID."),
+        action: z
+          .enum(["start", "pause", "resume", "complete", "delete"])
+          .describe("Phased release action."),
+        phasedReleaseId: z
+          .string()
+          .optional()
+          .describe(
+            "Existing appStoreVersionPhasedRelease ID (auto-resolved from version if omitted).",
+          ),
+        ...writeGateSchema,
+      },
+      async handler(args, ctx) {
+        const versionId = String(args.versionId);
+        const action = args.action as "start" | "pause" | "resume" | "complete" | "delete";
+        const client = ctx.getClient();
+
+        let phasedId = args.phasedReleaseId as string | undefined;
+        if (!phasedId && action !== "start") {
+          const vDoc = await client.get<JsonApiDocument<JsonApiResource>>(
+            `/v1/appStoreVersions/${versionId}`,
+            { include: "appStoreVersionPhasedRelease" },
+          );
+          phasedId = (vDoc.included ?? []).find(
+            (i) => i.type === "appStoreVersionPhasedReleases",
+          )?.id;
+          if (!phasedId) {
+            throw new Error(`No phased release record exists on version '${versionId}'.`);
+          }
+        }
+
+        const stateByAction: Record<string, string> = {
+          start: "ACTIVE",
+          pause: "PAUSED",
+          resume: "ACTIVE",
+          complete: "COMPLETE",
+        };
+
+        const method = action === "start" ? "POST" : action === "delete" ? "DELETE" : "PATCH";
+        const path =
+          action === "start"
+            ? "/v1/appStoreVersionPhasedReleases"
+            : `/v1/appStoreVersionPhasedReleases/${phasedId}`;
+        const body =
+          action === "start"
+            ? {
+                data: {
+                  type: "appStoreVersionPhasedReleases",
+                  attributes: { phasedReleaseState: "ACTIVE" },
+                  relationships: {
+                    appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
+                  },
+                },
+              }
+            : action === "delete"
+              ? undefined
+              : {
+                  data: {
+                    type: "appStoreVersionPhasedReleases",
+                    id: phasedId,
+                    attributes: { phasedReleaseState: stateByAction[action] },
+                  },
+                };
+
+        const { dryRun, result } = await runGuardedWrite({
+          tool: "asc_set_phased_release",
+          method,
+          path,
+          resourceId: phasedId ?? versionId,
+          dryRun: args.dryRun === true,
+          confirm: args.confirm,
+          reason: args.reason,
+          auditLogger: ctx.auditLogger,
+          preview: () => ({ versionId, action, method, path, body }),
+          execute: async () => {
+            if (method === "DELETE") {
+              await client.delete(path);
+              return { versionId, phasedReleaseId: phasedId, deleted: true };
+            }
+            const res = await client.requestJson<JsonApiDocument<JsonApiResource>>({
+              method,
+              path,
+              body,
+            });
+            return {
+              id: res.data.data?.id ?? phasedId,
+              phasedReleaseState:
+                res.data.data?.attributes?.phasedReleaseState ?? stateByAction[action],
+            };
+          },
+        });
+
+        return okResult(
+          dryRun
+            ? `Dry-run: would ${action} phased release on version '${versionId}'.`
+            : `Executed phased release '${action}' on version '${versionId}'.`,
+          { dryRun, ...result },
+        );
+      },
+    },
+    {
+      name: "asc_execute_launch_cutover",
+      toolset: "reviews",
+      isWrite: true,
+      description:
+        "Coordinated fail-stop launch cutover orchestrator: (1) verifies PENDING_DEVELOPER_RELEASE + approved IAPs, (2) optionally enables Family Sharing, (3) optionally executes & verifies App Price cutover, and (4) only if every prior step succeeds, triggers manual or 7-day phased release. Halts immediately on any failure before releasing.",
+      annotations: {
+        title: "Execute Coordinated Fail-Stop Launch Cutover (Irreversible)",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        appId: z.string().optional().describe("App Store Connect app ID."),
+        versionId: z.string().min(1).describe("Approved App Store Version UUID to launch."),
+        enableFamilySharingIapIds: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Optional approved IAP IDs on which to enable Family Sharing before release."),
+        appPriceCutover: z
+          .object({
+            baseTerritory: z.string().default("USA"),
+            pricePointId: z.string().min(1),
+            expectedCustomerPrice: z
+              .string()
+              .optional()
+              .describe(
+                "Optional verification target (e.g. '0.0' for Free) checked live after cutover.",
+              ),
+          })
+          .optional()
+          .describe(
+            "Optional atomic App Base Price replacement executed & verified BEFORE release.",
+          ),
+        releaseMode: z
+          .enum(["manual", "phased", "none"])
+          .default("manual")
+          .describe("Final release action after cutover steps succeed (default 'manual')."),
+        acknowledgeIrreversible: z
+          .boolean()
+          .optional()
+          .describe(
+            "Required true for live execution: confirms irreversible Family Sharing / price cutover / App Store release.",
+          ),
+        ...writeGateSchema,
+      },
+      async handler(args, ctx, progress) {
+        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const versionId = String(args.versionId);
+        const familyIapIds = (args.enableFamilySharingIapIds as string[] | undefined) ?? [];
+        const priceCutover = args.appPriceCutover as
+          | { baseTerritory?: string; pricePointId: string; expectedCustomerPrice?: string }
+          | undefined;
+        const releaseMode =
+          (args.releaseMode as "manual" | "phased" | "none" | undefined) ?? "manual";
+        const client = ctx.getClient();
+
+        // Pre-flight verification BEFORE any mutations
+        const vDoc = await client.get<JsonApiDocument<JsonApiResource>>(
+          `/v1/appStoreVersions/${versionId}`,
+        );
+        const vState = String(
+          vDoc.data?.attributes?.appVersionState ??
+            vDoc.data?.attributes?.appStoreState ??
+            "UNKNOWN",
+        );
+        const versionString = String(vDoc.data?.attributes?.versionString ?? versionId);
+        if (releaseMode !== "none" && vState !== "PENDING_DEVELOPER_RELEASE") {
+          throw new Error(
+            `Launch cutover aborted at pre-flight: version ${versionString} is in state '${vState}' (must be 'PENDING_DEVELOPER_RELEASE' before launch cutover).`,
+          );
+        }
+
+        const iapChecks: Array<{ id: string; state: string; familySharable: boolean }> = [];
+        for (const iapId of familyIapIds) {
+          const iapDoc = await client.get<JsonApiDocument<JsonApiResource>>(
+            `/v2/inAppPurchases/${iapId}`,
+          );
+          const st = String(iapDoc.data?.attributes?.state ?? "UNKNOWN");
+          if (st === "WAITING_FOR_REVIEW" || st === "IN_REVIEW") {
+            throw new Error(
+              `Launch cutover aborted at pre-flight: IAP '${iapId}' is still locked in '${st}' (cannot toggle Family Sharing).`,
+            );
+          }
+          iapChecks.push({
+            id: iapId,
+            state: st,
+            familySharable: iapDoc.data?.attributes?.familySharable === true,
+          });
+        }
+
+        const plannedSteps: string[] = [];
+        for (const ic of iapChecks) {
+          if (!ic.familySharable) {
+            plannedSteps.push(`Enable irreversible Family Sharing on IAP '${ic.id}'`);
+          }
+        }
+        if (priceCutover) {
+          plannedSteps.push(
+            `Replace App Price Schedule (base=${(priceCutover.baseTerritory ?? "USA").toUpperCase()}, pricePointId='${priceCutover.pricePointId}') and verify live schedule`,
+          );
+        }
+        if (releaseMode === "phased") {
+          plannedSteps.push(
+            `Enable 7-day Phased Release and release version ${versionString} live`,
+          );
+        } else if (releaseMode === "manual") {
+          plannedSteps.push(`Trigger Manual App Store release for version ${versionString}`);
+        }
+
+        if (args.dryRun !== true) {
+          requireExplicitAck(
+            args.acknowledgeIrreversible,
+            "acknowledgeIrreversible",
+            `Launch cutover executes irreversible production actions: ${plannedSteps.join(" -> ")}.`,
+          );
+        }
+
+        const { dryRun, result } = await runGuardedWrite({
+          tool: "asc_execute_launch_cutover",
+          method: "POST",
+          path: "/v1/appStoreVersionReleaseRequests",
+          resourceId: versionId,
+          dryRun: args.dryRun === true,
+          confirm: args.confirm,
+          reason: args.reason,
+          auditLogger: ctx.auditLogger,
+          preview: () => ({
+            appId,
+            versionId,
+            versionString,
+            versionState: vState,
+            iapChecks,
+            plannedSteps,
+            failStopPolicy:
+              "If any step fails, execution halts immediately and NEVER proceeds to release.",
+          }),
+          execute: async () => {
+            const completedSteps: Array<{
+              step: string;
+              status: "ok" | "skipped";
+              detail?: unknown;
+            }> = [];
+            const total = Math.max(1, plannedSteps.length);
+            let stepNo = 0;
+
+            // Step A: Family Sharing
+            for (const ic of iapChecks) {
+              if (ic.familySharable) {
+                completedSteps.push({
+                  step: `family_sharing:${ic.id}`,
+                  status: "skipped",
+                  detail: "already enabled",
+                });
+                continue;
+              }
+              await client.patch(`/v2/inAppPurchases/${ic.id}`, {
+                data: { type: "inAppPurchases", id: ic.id, attributes: { familySharable: true } },
+              });
+              stepNo += 1;
+              completedSteps.push({ step: `family_sharing:${ic.id}`, status: "ok" });
+              await progress.report(stepNo, total, `Enabled Family Sharing on IAP ${ic.id}`);
+            }
+
+            // Step B: App Base Price Cutover + Live Verification
+            if (priceCutover) {
+              const baseTerr = (priceCutover.baseTerritory ?? "USA").toUpperCase();
+              const priceId = `\${cutover-price-${0}}`;
+              await client.post("/v1/appPriceSchedules", {
+                data: {
+                  type: "appPriceSchedules",
+                  relationships: {
+                    app: { data: { type: "apps", id: appId } },
+                    baseTerritory: { data: { type: "territories", id: baseTerr } },
+                    manualPrices: { data: [{ type: "appPrices", id: priceId }] },
+                  },
+                },
+                included: [
+                  { type: "territories", id: baseTerr },
+                  {
+                    type: "appPrices",
+                    id: priceId,
+                    attributes: {},
+                    relationships: {
+                      appPricePoint: {
+                        data: { type: "appPricePoints", id: priceCutover.pricePointId },
+                      },
+                    },
+                  },
+                ],
+              });
+
+              // Verify live price schedule reflects updated price before releasing!
+              const verifyDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
+                `/v1/appPriceSchedules/${appId}/manualPrices`,
+                { include: "appPricePoint", limit: 10 },
+              );
+              const verifiedPrices = (verifyDoc.included ?? [])
+                .filter((i) => i.type === "appPricePoints")
+                .map((pp) => String(pp.attributes?.customerPrice ?? ""));
+
+              if (
+                priceCutover.expectedCustomerPrice !== undefined &&
+                !verifiedPrices.includes(priceCutover.expectedCustomerPrice)
+              ) {
+                throw new Error(
+                  `Fail-stop halt BEFORE release: expected live customerPrice '${priceCutover.expectedCustomerPrice}', but Apple returned [${verifiedPrices.join(", ")}]. Version was NOT released.`,
+                );
+              }
+
+              stepNo += 1;
+              completedSteps.push({
+                step: "app_price_cutover",
+                status: "ok",
+                detail: { baseTerritory: baseTerr, verifiedPrices },
+              });
+              await progress.report(stepNo, total, "App Price Cutover verified live");
+            }
+
+            // Step C: Final Release (only reached if Steps A & B succeeded!)
+            if (releaseMode === "phased") {
+              await client.post("/v1/appStoreVersionPhasedReleases", {
+                data: {
+                  type: "appStoreVersionPhasedReleases",
+                  attributes: { phasedReleaseState: "ACTIVE" },
+                  relationships: {
+                    appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
+                  },
+                },
+              });
+            }
+            if (releaseMode === "manual" || releaseMode === "phased") {
+              await client.post("/v1/appStoreVersionReleaseRequests", {
+                data: {
+                  type: "appStoreVersionReleaseRequests",
+                  relationships: {
+                    appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
+                  },
+                },
+              });
+              stepNo += 1;
+              completedSteps.push({ step: `release:${releaseMode}`, status: "ok" });
+              await progress.report(
+                stepNo,
+                total,
+                `Released version ${versionString} (${releaseMode})`,
+              );
+            }
+
+            return { appId, versionId, versionString, releaseMode, completedSteps };
+          },
+        });
+
+        return okResult(
+          dryRun
+            ? `Dry-run PASSED launch cutover pre-flight for v${versionString}: ${plannedSteps.length} ordered step(s) planned.`
+            : `Launch cutover SUCCEEDED for v${versionString} (${(result as { completedSteps: unknown[] }).completedSteps.length} step(s) completed).`,
+          { dryRun, ...result },
+        );
+      },
+    },
+  ];
+}

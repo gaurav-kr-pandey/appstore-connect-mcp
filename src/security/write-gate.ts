@@ -73,3 +73,66 @@ export class WriteAuditLogger {
     }
   }
 }
+
+/**
+ * Runs a guarded write mutation with uniform dryRun preview, strict JSON boolean confirm=true + reason,
+ * and automatic JSONL audit logging for ok / dry_run / error outcomes.
+ */
+export async function runGuardedWrite<
+  TPreview extends Record<string, unknown>,
+  TExec extends Record<string, unknown>,
+>(args: {
+  tool: string;
+  method: string;
+  path: string;
+  resourceId?: string;
+  dryRun?: boolean;
+  confirm?: unknown;
+  reason?: unknown;
+  auditLogger: WriteAuditLogger;
+  preview: () => TPreview;
+  execute: (sanitizedReason: string) => Promise<TExec>;
+}): Promise<{ dryRun: true; result: TPreview } | { dryRun: false; result: TExec }> {
+  if (args.dryRun === true) {
+    const reason =
+      typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : "(dry-run)";
+    const result = args.preview();
+    args.auditLogger.log({
+      tool: args.tool,
+      method: args.method,
+      path: args.path,
+      resourceId: args.resourceId,
+      dryRun: true,
+      reason,
+      outcome: "dry_run",
+    });
+    return { dryRun: true, result };
+  }
+
+  const sanitizedReason = requireWriteConfirm({ confirm: args.confirm, reason: args.reason });
+  try {
+    const result = await args.execute(sanitizedReason);
+    args.auditLogger.log({
+      tool: args.tool,
+      method: args.method,
+      path: args.path,
+      resourceId: args.resourceId,
+      dryRun: false,
+      reason: sanitizedReason,
+      outcome: "ok",
+    });
+    return { dryRun: false, result };
+  } catch (err) {
+    args.auditLogger.log({
+      tool: args.tool,
+      method: args.method,
+      path: args.path,
+      resourceId: args.resourceId,
+      dryRun: false,
+      reason: sanitizedReason,
+      outcome: "error",
+      error: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
+  }
+}

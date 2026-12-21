@@ -274,6 +274,65 @@ export class AscHttpClient {
   }
 
   /**
+   * Uploads a binary chunk to an Apple presigned storage URL (never attaches ASC Bearer JWT,
+   * rejects non-HTTPS and redirects, enforces ASC_READ_ONLY, never retries).
+   */
+  async putPresignedChunk(
+    signedUrl: string,
+    headers: Record<string, string>,
+    chunk: Buffer,
+    timeoutMs = 120_000,
+  ): Promise<void> {
+    if (this.readOnly) {
+      throw new ReadOnlyBlockedError("PUT", signedUrl);
+    }
+    const parsed = new URL(signedUrl);
+    if (parsed.protocol !== "https:") {
+      throw new AscApiError(400, "INVALID_UPLOAD_URL", "Refused non-HTTPS presigned upload URL.");
+    }
+
+    // Strip any accidental Authorization header from caller-provided map
+    const safeHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      if (!/^authorization$/i.test(k)) {
+        safeHeaders[k] = v;
+      }
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await this.fetchImpl(signedUrl, {
+        method: "PUT",
+        headers: safeHeaders,
+        body: new Uint8Array(chunk),
+        redirect: "manual",
+        signal: controller.signal,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        throw new RedirectBlockedError(res.status, "PUT", parsed.pathname);
+      }
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new AscApiError(
+          res.status,
+          "UPLOAD_CHUNK_FAILED",
+          `Presigned chunk PUT failed (HTTP ${res.status}): ${redactString(text.slice(0, 300))}`,
+          {
+            method: "PUT",
+            path: parsed.pathname,
+            remediation:
+              "Verify file size and upload operation expiration; re-reserve the asset if the presigned URL expired.",
+          },
+        );
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * Fetches gzipped TSV reports (/v1/salesReports, /v1/financeReports) safely,
    * decompressing automatically and returning plain UTF-8 TSV text.
    */

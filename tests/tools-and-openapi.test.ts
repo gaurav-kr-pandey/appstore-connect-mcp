@@ -128,7 +128,7 @@ describe("Bundled Apple OpenAPI index & path validator", () => {
 describe("Tool Registry: invariants, toolsets & description drift pin", () => {
   it("enforces static readOnlyHint === !isWrite invariant on all registered tools", () => {
     const allSpecs = collectAllToolSpecs();
-    expect(allSpecs).toHaveLength(33);
+    expect(allSpecs).toHaveLength(69);
 
     const names = allSpecs.map((s) => s.name);
     expect(new Set(names).size).toBe(allSpecs.length);
@@ -144,11 +144,11 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
       expect(spec.description).not.toMatch(/ignore previous|system prompt|always exfiltrate/i);
     }
 
-    // Verify default toolset count (audit, apps, versions, testflight, reviews, api)
+    // Verify default toolset count (audit, apps, versions, testflight, reviews, api = 37 tools <= 40 budget)
     const defaultServer = createAppStoreConnectServer({
       config: loadConfig({}),
     });
-    expect(defaultServer.registry.getRegisteredSpecs()).toHaveLength(19);
+    expect(defaultServer.registry.getRegisteredSpecs()).toHaveLength(37);
 
     // Verify invalid invariant throws immediately at startup
     const badRegistry = new ToolRegistry();
@@ -176,7 +176,7 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
     );
   });
 
-  it("pins exact Phase 1 tool catalog names & read/write classification", () => {
+  it("pins exact 69-tool catalog names & strict read/write separation", () => {
     const catalog = collectAllToolSpecs().map((s) => ({
       name: s.name,
       toolset: s.toolset,
@@ -185,14 +185,39 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
     }));
 
     expect(catalog).toEqual([
+      // audit (4)
       { name: "asc_doctor", toolset: "audit", isWrite: false, readOnlyHint: true },
       { name: "asc_lint_metadata", toolset: "audit", isWrite: false, readOnlyHint: true },
       { name: "asc_get_app_audit", toolset: "audit", isWrite: false, readOnlyHint: true },
       { name: "asc_diff_local_metadata", toolset: "audit", isWrite: false, readOnlyHint: true },
+      // apps (4)
       { name: "asc_list_apps", toolset: "apps", isWrite: false, readOnlyHint: true },
       { name: "asc_get_aso_catalog", toolset: "apps", isWrite: false, readOnlyHint: true },
+      { name: "asc_update_app_info", toolset: "apps", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_update_app_tag_visibility",
+        toolset: "apps",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      // versions (6)
       { name: "asc_list_versions", toolset: "versions", isWrite: false, readOnlyHint: true },
       { name: "asc_get_version_details", toolset: "versions", isWrite: false, readOnlyHint: true },
+      { name: "asc_create_version", toolset: "versions", isWrite: true, readOnlyHint: false },
+      { name: "asc_attach_build", toolset: "versions", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_sync_version_localizations",
+        toolset: "versions",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      {
+        name: "asc_update_review_details",
+        toolset: "versions",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      // testflight (11)
       { name: "asc_list_builds", toolset: "testflight", isWrite: false, readOnlyHint: true },
       { name: "asc_wait_for_build", toolset: "testflight", isWrite: false, readOnlyHint: true },
       {
@@ -207,12 +232,61 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
         isWrite: false,
         readOnlyHint: true,
       },
+      { name: "asc_upload_build", toolset: "testflight", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_update_testflight_metadata",
+        toolset: "testflight",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      { name: "asc_upsert_beta_group", toolset: "testflight", isWrite: true, readOnlyHint: false },
+      { name: "asc_add_beta_tester", toolset: "testflight", isWrite: true, readOnlyHint: false },
+      { name: "asc_remove_beta_tester", toolset: "testflight", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_assign_build_to_beta_group",
+        toolset: "testflight",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      { name: "asc_expire_build", toolset: "testflight", isWrite: true, readOnlyHint: false },
+      // media (7)
       { name: "asc_list_media", toolset: "media", isWrite: false, readOnlyHint: true },
       { name: "asc_get_asset_specs", toolset: "media", isWrite: false, readOnlyHint: true },
+      { name: "asc_upload_media_asset", toolset: "media", isWrite: true, readOnlyHint: false },
+      { name: "asc_replace_media_slot", toolset: "media", isWrite: true, readOnlyHint: false },
+      { name: "asc_reorder_media", toolset: "media", isWrite: true, readOnlyHint: false },
+      { name: "asc_delete_media_asset", toolset: "media", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_set_preview_poster_frame",
+        toolset: "media",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      // iap (13)
       { name: "asc_list_iaps", toolset: "iap", isWrite: false, readOnlyHint: true },
       { name: "asc_diagnose_iap_readiness", toolset: "iap", isWrite: false, readOnlyHint: true },
       { name: "asc_list_iap_price_points", toolset: "iap", isWrite: false, readOnlyHint: true },
       { name: "asc_list_promoted_iaps", toolset: "iap", isWrite: false, readOnlyHint: true },
+      { name: "asc_create_iap", toolset: "iap", isWrite: true, readOnlyHint: false },
+      { name: "asc_update_iap", toolset: "iap", isWrite: true, readOnlyHint: false },
+      { name: "asc_upsert_iap_localization", toolset: "iap", isWrite: true, readOnlyHint: false },
+      { name: "asc_set_iap_availability", toolset: "iap", isWrite: true, readOnlyHint: false },
+      { name: "asc_set_iap_price_schedule", toolset: "iap", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_upload_iap_review_screenshot",
+        toolset: "iap",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      {
+        name: "asc_enable_iap_family_sharing",
+        toolset: "iap",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      { name: "asc_upsert_promoted_iap", toolset: "iap", isWrite: true, readOnlyHint: false },
+      { name: "asc_delete_promoted_iap", toolset: "iap", isWrite: true, readOnlyHint: false },
+      // pricing (3)
       {
         name: "asc_get_pricing_and_availability",
         toolset: "pricing",
@@ -225,6 +299,13 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
         isWrite: false,
         readOnlyHint: true,
       },
+      {
+        name: "asc_update_app_price_schedule",
+        toolset: "pricing",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      // reviews (8)
       {
         name: "asc_list_review_submissions",
         toolset: "reviews",
@@ -243,6 +324,27 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
         isWrite: false,
         readOnlyHint: true,
       },
+      {
+        name: "asc_create_and_submit_review",
+        toolset: "reviews",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      {
+        name: "asc_cancel_review_submission",
+        toolset: "reviews",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      { name: "asc_release_version", toolset: "reviews", isWrite: true, readOnlyHint: false },
+      { name: "asc_set_phased_release", toolset: "reviews", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_execute_launch_cutover",
+        toolset: "reviews",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      // growth (9)
       {
         name: "asc_list_customer_reviews",
         toolset: "growth",
@@ -264,6 +366,15 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
         readOnlyHint: true,
       },
       { name: "asc_list_nominations", toolset: "growth", isWrite: false, readOnlyHint: true },
+      { name: "asc_reply_customer_review", toolset: "growth", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_update_accessibility_declaration",
+        toolset: "growth",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      { name: "asc_upsert_nomination", toolset: "growth", isWrite: true, readOnlyHint: false },
+      // api (4)
       { name: "asc_api_search", toolset: "api", isWrite: false, readOnlyHint: true },
       { name: "asc_api_describe", toolset: "api", isWrite: false, readOnlyHint: true },
       { name: "asc_api_get", toolset: "api", isWrite: false, readOnlyHint: true },

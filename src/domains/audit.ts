@@ -30,7 +30,7 @@ interface AuditFinding {
   message: string;
 }
 
-function normalizeLocalPack(raw: unknown): LocaleMetadataInput[] {
+export function normalizeLocalPack(raw: unknown): LocaleMetadataInput[] {
   if (Array.isArray(raw)) {
     return raw.map((item) => localeMetadataSchema.parse(item));
   }
