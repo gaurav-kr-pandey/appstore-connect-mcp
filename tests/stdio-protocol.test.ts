@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -280,5 +282,89 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
     const cutover = allTools.find((t) => t.name === "asc_execute_launch_cutover");
     expect(cutover?.annotations?.readOnlyHint).toBe(false);
     expect(cutover?.annotations?.destructiveHint).toBe(true);
+  });
+
+  it("executes CLI --version, --help, doctor, and interactive init end-to-end", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "asc-cli-e2e-"));
+    const fakeHome = join(tmp, "user home");
+    const rawKey = join(tmp, "AuthKey_TESTKEY123.p8");
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    writeFileSync(rawKey, privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+
+    const fixture = createServer((req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (!req.headers.authorization?.startsWith("Bearer ")) {
+        res.writeHead(401).end(JSON.stringify({ errors: [{ status: "401" }] }));
+        return;
+      }
+      res.end(JSON.stringify({ data: [{ type: "apps", id: "1234567890" }] }));
+    });
+
+    const runBin = (args: string[], envExtra: Record<string, string>, stdinAnswers?: string[]) =>
+      new Promise<{ code: number | null; out: string; err: string }>((res, rej) => {
+        const child = spawn(process.execPath, [DIST_ENTRY, ...args], {
+          env: { PATH: process.env.PATH ?? "", HOME: fakeHome, ...envExtra },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let out = "";
+        let err = "";
+        let idx = 0;
+        child.stdout.on("data", (d) => {
+          out += d.toString();
+          if (stdinAnswers && idx < stdinAnswers.length && /:\s*$/.test(out)) {
+            child.stdin.write(stdinAnswers[idx++]);
+          }
+        });
+        child.stderr.on("data", (d) => {
+          err += d.toString();
+        });
+        child.on("error", rej);
+        child.on("close", (code) => res({ code, out, err }));
+      });
+
+    try {
+      fixture.listen(0, "127.0.0.1");
+      await once(fixture, "listening");
+      const addr = fixture.address();
+      if (!addr || typeof addr === "string") throw new Error("Expected TCP port");
+      const base = `http://127.0.0.1:${addr.port}`;
+      const issuer = "00000000-0000-4000-8000-000000000000";
+
+      const ver = await runBin(["--version"], {});
+      expect(ver.code).toBe(0);
+      expect(ver.out.trim()).toBe("appstore-connect-mcp 1.0.0");
+
+      const help = await runBin(["--help"], {});
+      expect(help.code).toBe(0);
+      expect(help.out).toContain("Usage:");
+
+      const init = await runBin(["init"], { ASC_BASE_URL: base }, [
+        `${rawKey}\n`,
+        "\n",
+        `${issuer}\n`,
+        "88001122\n",
+        "Y\n",
+      ]);
+      const savedKey = join(fakeHome, ".appstore", "AuthKey_TESTKEY123.p8");
+      expect(init.code).toBe(0);
+      expect(existsSync(savedKey)).toBe(true);
+      if (process.platform !== "win32") {
+        expect(statSync(savedKey).mode & 0o777).toBe(0o600);
+      }
+      expect(init.out).toContain(`ASC_PRIVATE_KEY_PATH="${savedKey}"`);
+
+      const doc = await runBin(["doctor"], {
+        ASC_BASE_URL: base,
+        ASC_ISSUER_ID: issuer,
+        ASC_KEY_ID: "TESTKEY123",
+        ASC_PRIVATE_KEY_PATH: savedKey,
+      });
+      expect(doc.code).toBe(0);
+      expect(doc.out).toContain("[PASS] Live API:");
+    } finally {
+      fixture.closeAllConnections();
+      if (fixture.listening) await new Promise<void>((r) => fixture.close(() => r()));
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

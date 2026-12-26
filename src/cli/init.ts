@@ -78,8 +78,11 @@ export async function runInitCli(): Promise<number> {
       privateKeySource: "file",
       privateKeyPath: destPath,
     });
+    const baseUrl = (process.env.ASC_BASE_URL?.trim() || "https://api.appstoreconnect.apple.com")
+      .replace(/\/+$/, "")
+      .replace(/\/v\d+$/, "");
     const client = new AscHttpClient(tm, {
-      baseUrl: "https://api.appstoreconnect.apple.com",
+      baseUrl,
       readOnly: true,
     });
 
@@ -112,7 +115,7 @@ export async function runInitCli(): Promise<number> {
     console.log(JSON.stringify(snippet, null, 2));
     console.log("\nOr for Claude Code:");
     console.log(
-      `claude mcp add appstore-connect -e ASC_ISSUER_ID=${issuerId} -e ASC_KEY_ID=${keyId} -e ASC_PRIVATE_KEY_PATH=${destPath} -e ASC_READ_ONLY=${readOnly ? "1" : "0"} -- npx -y @gaurav-kr-pandey/appstore-connect-mcp\n`,
+      `claude mcp add appstore-connect -e ASC_ISSUER_ID="${issuerId}" -e ASC_KEY_ID="${keyId}" -e ASC_PRIVATE_KEY_PATH="${destPath}" -e ASC_READ_ONLY=${readOnly ? "1" : "0"} -- npx -y @gaurav-kr-pandey/appstore-connect-mcp\n`,
     );
     return 0;
   } finally {
