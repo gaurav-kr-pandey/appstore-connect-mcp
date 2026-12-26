@@ -94,7 +94,7 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
           ),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const platform =
           (args.platform as string | undefined) ?? ctx.policy.defaultPlatform ?? "MAC_OS";
         const includeCategories = (args.includeCategories as boolean | undefined) ?? true;
@@ -152,6 +152,137 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
               searchKeywordsStatus:
                 keywordsRes.status === "rejected" ? String(keywordsRes.reason) : "ok",
             },
+          },
+        );
+      },
+    },
+    {
+      name: "asc_get_signing_inventory",
+      toolset: "apps",
+      isWrite: false,
+      description:
+        "Inspect code-signing and provisioning health across your team: Bundle IDs, enabled capabilities, Provisioning Profiles (flagging INVALID/expired profiles causing ITMS-90889), and Signing Certificates (flagging expired or expiring-within-30-days certs; raw certificate/profile payloads are never echoed).",
+      annotations: {
+        title: "Get Bundle IDs, Capabilities, Profiles & Signing Certificates",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        bundleIdFilter: z
+          .string()
+          .optional()
+          .describe("Optional bundle identifier filter (e.g. 'com.example.app')."),
+        platform: z
+          .enum(["IOS", "MAC_OS", "UNIVERSAL"])
+          .optional()
+          .describe("Optional Bundle ID platform filter."),
+      },
+      async handler(args, ctx) {
+        const client = ctx.getClient();
+        const identifier =
+          (args.bundleIdFilter as string | undefined)?.trim() ||
+          ctx.config.defaultBundleId ||
+          undefined;
+
+        const [bundlesDoc, certsDoc] = await Promise.all([
+          client.get<JsonApiDocument<JsonApiResource[]>>("/v1/bundleIds", {
+            "filter[identifier]": identifier,
+            "filter[platform]": args.platform as string | undefined,
+            include: "profiles,bundleIdCapabilities",
+            limit: 50,
+          }),
+          client.get<JsonApiDocument<JsonApiResource[]>>("/v1/certificates", {
+            limit: 50,
+          }),
+        ]);
+
+        const nowMs = Date.now();
+        const soonMs = 30 * 24 * 60 * 60 * 1000;
+        const warnings: string[] = [];
+
+        const capMap = new Map<string, JsonApiResource>();
+        const profMap = new Map<string, JsonApiResource>();
+        for (const inc of bundlesDoc.included ?? []) {
+          if (inc.type === "bundleIdCapabilities") capMap.set(inc.id, inc);
+          if (inc.type === "profiles") profMap.set(inc.id, inc);
+        }
+
+        const bundleIds = (Array.isArray(bundlesDoc.data) ? bundlesDoc.data : []).map((b) => {
+          const capRefs =
+            (b.relationships?.bundleIdCapabilities?.data as Array<{ id: string }> | undefined) ??
+            [];
+          const profRefs =
+            (b.relationships?.profiles?.data as Array<{ id: string }> | undefined) ?? [];
+
+          const capabilities = capRefs
+            .map((r) => capMap.get(r.id)?.attributes?.capabilityType)
+            .filter(Boolean);
+
+          const profiles = profRefs.map((r) => {
+            const p = profMap.get(r.id);
+            const state = String(p?.attributes?.profileState ?? "UNKNOWN");
+            const expStr = (p?.attributes?.expirationDate as string | undefined) ?? null;
+            const expMs = expStr ? Date.parse(expStr) : Number.NaN;
+            const isExpired = Number.isFinite(expMs) && expMs < nowMs;
+            if (state !== "ACTIVE" || isExpired) {
+              warnings.push(
+                `Provisioning profile '${String(p?.attributes?.name ?? r.id)}' (${String(b.attributes?.identifier)}) is ${state}${isExpired ? " (expired)" : ""} — regenerate before archiving to avoid ITMS-90889.`,
+              );
+            }
+            return {
+              id: r.id,
+              name: p?.attributes?.name ?? null,
+              profileType: p?.attributes?.profileType ?? null,
+              profileState: state,
+              expirationDate: expStr,
+              isExpired,
+            };
+          });
+
+          return {
+            id: b.id,
+            identifier: b.attributes?.identifier,
+            name: b.attributes?.name,
+            platform: b.attributes?.platform,
+            seedId: b.attributes?.seedId,
+            capabilities,
+            profiles,
+          };
+        });
+
+        const certificates = (Array.isArray(certsDoc.data) ? certsDoc.data : []).map((c) => {
+          const expStr = (c.attributes?.expirationDate as string | undefined) ?? null;
+          const expMs = expStr ? Date.parse(expStr) : Number.NaN;
+          const isExpired = Number.isFinite(expMs) && expMs < nowMs;
+          const expiringWithin30Days =
+            Number.isFinite(expMs) && !isExpired && expMs - nowMs <= soonMs;
+          if (isExpired || expiringWithin30Days) {
+            warnings.push(
+              `Certificate '${String(c.attributes?.displayName ?? c.attributes?.name ?? c.id)}' (${String(c.attributes?.certificateType)}) ${isExpired ? "has EXPIRED" : "expires within 30 days"} (${expStr}).`,
+            );
+          }
+          return {
+            id: c.id,
+            displayName: c.attributes?.displayName ?? c.attributes?.name ?? null,
+            certificateType: c.attributes?.certificateType ?? null,
+            platform: c.attributes?.platform ?? null,
+            serialNumber: c.attributes?.serialNumber ?? null,
+            expirationDate: expStr,
+            isExpired,
+            expiringWithin30Days,
+          };
+        });
+
+        return okResult(
+          `Signing inventory: ${bundleIds.length} Bundle ID(s), ${certificates.length} Certificate(s), ${warnings.length} warning(s).`,
+          {
+            bundleIdCount: bundleIds.length,
+            certificateCount: certificates.length,
+            warnings,
+            bundleIds,
+            certificates,
           },
         );
       },

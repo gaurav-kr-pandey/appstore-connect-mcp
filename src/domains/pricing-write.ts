@@ -70,7 +70,7 @@ export function createPricingWriteTools(): RegisteredToolSpec[] {
           .describe("Human-readable reason recorded in the JSONL audit log."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const baseTerritory = String(args.baseTerritory ?? "USA").toUpperCase();
         const manualPrices = args.manualPrices as Array<z.infer<typeof appManualPriceSchema>>;
 

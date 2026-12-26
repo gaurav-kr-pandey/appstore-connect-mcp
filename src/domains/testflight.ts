@@ -93,7 +93,7 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
           .describe("Max builds to return (default 10)."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>("/v1/builds", {
           "filter[app]": appId,
@@ -153,7 +153,7 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
           .describe("Poll interval in seconds (default 15)."),
       },
       async handler(args, ctx, progress) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const version = String(args.version);
         const buildNumber = String(args.buildNumber);
         const timeoutMs = ((args.timeoutSeconds as number | undefined) ?? 600) * 1000;
@@ -241,7 +241,7 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
         appId: z.string().optional().describe("App Store Connect app ID."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
 
         const [locDoc, reviewDoc, groupsDoc] = await Promise.all([
@@ -318,7 +318,7 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
         appId: z.string().optional().describe("App Store Connect app ID."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/appEncryptionDeclarations`,
@@ -336,6 +336,56 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
         return okResult(
           `Found ${declarations.length} export compliance declaration(s) for app ${appId}.`,
           { appId, count: declarations.length, declarations },
+        );
+      },
+    },
+    {
+      name: "asc_get_build_diagnostics",
+      toolset: "testflight",
+      isWrite: false,
+      description:
+        "Inspect Apple diagnostic signatures (HANGS, LAUNCHES, DISK_WRITES) reported for a specific build, ordered by impact weight with Apple diagnostic insights.",
+      annotations: {
+        title: "Get Build Diagnostic Signatures (Hangs, Launches, Disk Writes)",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        buildId: z.string().min(1).describe("Build UUID (from asc_list_builds)."),
+        diagnosticType: z
+          .enum(["DISK_WRITES", "HANGS", "LAUNCHES"])
+          .optional()
+          .describe("Optional diagnostic category filter."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Max diagnostic signatures to return (default 25)."),
+      },
+      async handler(args, ctx) {
+        const buildId = String(args.buildId);
+        const client = ctx.getClient();
+        const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
+          `/v1/builds/${buildId}/diagnosticSignatures`,
+          {
+            "filter[diagnosticType]": args.diagnosticType as string | undefined,
+            limit: (args.limit as number | undefined) ?? 25,
+          },
+        );
+        const signatures = (Array.isArray(doc.data) ? doc.data : []).map((s) => ({
+          id: s.id,
+          diagnosticType: s.attributes?.diagnosticType ?? null,
+          signature: s.attributes?.signature ?? null,
+          weight: s.attributes?.weight ?? null,
+          insight: s.attributes?.insight ?? null,
+        }));
+        return okResult(
+          `Found ${signatures.length} diagnostic signature(s) for build '${buildId}'.`,
+          { buildId, count: signatures.length, signatures },
         );
       },
     },

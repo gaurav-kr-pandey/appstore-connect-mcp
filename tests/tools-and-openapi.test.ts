@@ -7,6 +7,7 @@ import { gzipSync } from "node:zlib";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AscTokenManager } from "../src/auth/jwt.js";
+import { runAuditLogCli } from "../src/cli/audit-log.js";
 import { runDoctorCli } from "../src/cli/doctor.js";
 import { AscHttpClient, type JsonApiDocument } from "../src/client/http.js";
 import { loadConfig } from "../src/config.js";
@@ -21,6 +22,7 @@ import {
   validateApiPath,
 } from "../src/openapi/index.js";
 import { PolicyConfigSchema } from "../src/policy/config.js";
+import { redactSecrets } from "../src/security/redactor.js";
 import { collectAllToolSpecs, createAppStoreConnectServer, SERVER_VERSION } from "../src/server.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 import type { ProgressReporter, RegisteredToolSpec, ToolContext } from "../src/tools/types.js";
@@ -132,7 +134,7 @@ describe("Bundled Apple OpenAPI index & path validator", () => {
 describe("Tool Registry: invariants, toolsets & description drift pin", () => {
   it("enforces static readOnlyHint === !isWrite invariant on all registered tools", () => {
     const allSpecs = collectAllToolSpecs();
-    expect(allSpecs).toHaveLength(69);
+    expect(allSpecs).toHaveLength(72);
 
     const names = allSpecs.map((s) => s.name);
     expect(new Set(names).size).toBe(allSpecs.length);
@@ -148,11 +150,11 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
       expect(spec.description).not.toMatch(/ignore previous|system prompt|always exfiltrate/i);
     }
 
-    // Verify default toolset count (audit, apps, versions, testflight, reviews, api = 37 tools <= 40 budget)
+    // Verify default toolset count (audit, apps, versions, testflight, reviews, api = 39 tools <= 40 budget)
     const defaultServer = createAppStoreConnectServer({
       config: loadConfig({}),
     });
-    expect(defaultServer.registry.getRegisteredSpecs()).toHaveLength(37);
+    expect(defaultServer.registry.getRegisteredSpecs()).toHaveLength(39);
 
     // Verify invalid invariant throws immediately at startup
     const badRegistry = new ToolRegistry();
@@ -180,7 +182,7 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
     );
   });
 
-  it("pins exact 69-tool catalog names & strict read/write separation", () => {
+  it("pins exact 72-tool catalog names & strict read/write separation", () => {
     const catalog = collectAllToolSpecs().map((s) => ({
       name: s.name,
       toolset: s.toolset,
@@ -194,9 +196,10 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
       { name: "asc_lint_metadata", toolset: "audit", isWrite: false, readOnlyHint: true },
       { name: "asc_get_app_audit", toolset: "audit", isWrite: false, readOnlyHint: true },
       { name: "asc_diff_local_metadata", toolset: "audit", isWrite: false, readOnlyHint: true },
-      // apps (4)
+      // apps (5)
       { name: "asc_list_apps", toolset: "apps", isWrite: false, readOnlyHint: true },
       { name: "asc_get_aso_catalog", toolset: "apps", isWrite: false, readOnlyHint: true },
+      { name: "asc_get_signing_inventory", toolset: "apps", isWrite: false, readOnlyHint: true },
       { name: "asc_update_app_info", toolset: "apps", isWrite: true, readOnlyHint: false },
       {
         name: "asc_update_app_tag_visibility",
@@ -221,7 +224,7 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
         isWrite: true,
         readOnlyHint: false,
       },
-      // testflight (11)
+      // testflight (12)
       { name: "asc_list_builds", toolset: "testflight", isWrite: false, readOnlyHint: true },
       { name: "asc_wait_for_build", toolset: "testflight", isWrite: false, readOnlyHint: true },
       {
@@ -232,6 +235,12 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
       },
       {
         name: "asc_get_encryption_declarations",
+        toolset: "testflight",
+        isWrite: false,
+        readOnlyHint: true,
+      },
+      {
+        name: "asc_get_build_diagnostics",
         toolset: "testflight",
         isWrite: false,
         readOnlyHint: true,
@@ -266,11 +275,12 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
         isWrite: true,
         readOnlyHint: false,
       },
-      // iap (13)
+      // iap (14)
       { name: "asc_list_iaps", toolset: "iap", isWrite: false, readOnlyHint: true },
       { name: "asc_diagnose_iap_readiness", toolset: "iap", isWrite: false, readOnlyHint: true },
       { name: "asc_list_iap_price_points", toolset: "iap", isWrite: false, readOnlyHint: true },
       { name: "asc_list_promoted_iaps", toolset: "iap", isWrite: false, readOnlyHint: true },
+      { name: "asc_list_subscriptions", toolset: "iap", isWrite: false, readOnlyHint: true },
       { name: "asc_create_iap", toolset: "iap", isWrite: true, readOnlyHint: false },
       { name: "asc_update_iap", toolset: "iap", isWrite: true, readOnlyHint: false },
       { name: "asc_upsert_iap_localization", toolset: "iap", isWrite: true, readOnlyHint: false },
@@ -1547,5 +1557,370 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
       }
     }
     expect(checkedCalls).toBeGreaterThanOrEqual(45);
+  });
+
+  it("covers ASC_DEFAULT_BUNDLE_ID auto-resolution, signing inventory, build diagnostics, subscriptions, IAP version IDs, analytics segment download, and audit-log CLI", async () => {
+    // 1. Redactor strips certificateContent & profileContent
+    expect(
+      redactSecrets({
+        certificateContent: "BASE64_RAW_CERT_SECRET",
+        profileContent: "BASE64_RAW_PROFILE_SECRET",
+      }),
+    ).toEqual({
+      certificateContent: "[REDACTED]",
+      profileContent: "[REDACTED]",
+    });
+
+    const soonIso = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+    const pastIso = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString();
+    let bundleLookupCalls = 0;
+
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const tm = new AscTokenManager({
+      issuerId: "00000000-0000-4000-8000-000000000077",
+      keyId: "NEWTOOLS01",
+      privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      privateKeySource: "env",
+    });
+
+    const client = new AscHttpClient(tm, {
+      baseUrl: "https://api.appstoreconnect.apple.com",
+      readOnly: true,
+      sleepImpl: async () => {},
+      fetchImpl: (async (input: string | URL) => {
+        const url = new URL(String(input));
+        if (url.hostname === "analytics-segments.apple.example") {
+          return new Response("Date\tApp Units\tImpressions\n2026-12-20\t42\t1200\n", {
+            status: 200,
+            headers: { "content-type": "text/tab-separated-values" },
+          });
+        }
+        const p = url.pathname;
+        if (p === "/v1/apps") {
+          bundleLookupCalls += 1;
+          const bFilter = url.searchParams.get("filter[bundleId]");
+          if (bFilter === "com.example.missing") {
+            return new Response(JSON.stringify({ data: [] }), { status: 200 });
+          }
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "apps",
+                  id: "9988776655",
+                  attributes: { bundleId: "com.example.resolved" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (p === "/v1/bundleIds") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "bundleIds",
+                  id: "bid-1",
+                  attributes: {
+                    identifier: "com.example.resolved",
+                    name: "Resolved App",
+                    platform: "MAC_OS",
+                    seedId: "TEAM123",
+                  },
+                  relationships: {
+                    bundleIdCapabilities: { data: [{ id: "cap-1" }] },
+                    profiles: { data: [{ id: "prof-1" }] },
+                  },
+                },
+              ],
+              included: [
+                {
+                  type: "bundleIdCapabilities",
+                  id: "cap-1",
+                  attributes: { capabilityType: "IN_APP_PURCHASE" },
+                },
+                {
+                  type: "profiles",
+                  id: "prof-1",
+                  attributes: {
+                    name: "Mac App Store Profile",
+                    profileType: "MAC_APP_STORE",
+                    profileState: "INVALID",
+                    expirationDate: pastIso,
+                    profileContent: "SHOULD_NEVER_BE_ECHOED",
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (p === "/v1/certificates") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "certificates",
+                  id: "cert-1",
+                  attributes: {
+                    displayName: "3rd Party Mac Developer Installer",
+                    certificateType: "MAC_INSTALLER_DISTRIBUTION",
+                    platform: "MAC_OS",
+                    serialNumber: "ABC12345",
+                    expirationDate: soonIso,
+                    certificateContent: "SHOULD_NEVER_BE_ECHOED",
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (p === "/v1/builds/build-99/diagnosticSignatures") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "diagnosticSignatures",
+                  id: "diag-1",
+                  attributes: {
+                    diagnosticType: "HANGS",
+                    signature: "MainThread +[AVAssetExportSession exportAsynchronously]",
+                    weight: 68.4,
+                    insight: { insightType: "TREND", referenceVersions: ["1.0.1"] },
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (p === "/v1/apps/9988776655/subscriptionGroups") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "subscriptionGroups",
+                  id: "sgrp-1",
+                  attributes: { referenceName: "Pro Plans" },
+                  relationships: {
+                    subscriptions: { data: [{ id: "sub-monthly" }] },
+                    subscriptionGroupLocalizations: { data: [{ id: "sgl-en" }] },
+                    versions: { data: [{ id: "sgv-1" }] },
+                  },
+                },
+              ],
+              included: [
+                {
+                  type: "subscriptions",
+                  id: "sub-monthly",
+                  attributes: {
+                    name: "Pro Monthly",
+                    productId: "com.example.pro.monthly",
+                    state: "MISSING_METADATA",
+                    subscriptionPeriod: "ONE_MONTH",
+                    groupLevel: 1,
+                    familySharable: true,
+                  },
+                  relationships: {
+                    versions: { data: [{ id: "subver-441" }] },
+                  },
+                },
+                {
+                  type: "subscriptionGroupLocalizations",
+                  id: "sgl-en",
+                  attributes: { locale: "en-US" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (p === "/v1/apps/9988776655/inAppPurchasesV2") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "inAppPurchases",
+                  id: "iap-lifetime",
+                  attributes: {
+                    name: "Lifetime Pro",
+                    productId: "com.example.pro.lifetime",
+                    state: "READY_TO_SUBMIT",
+                  },
+                  relationships: {
+                    versions: { data: [{ id: "iapver-441" }] },
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (p === "/v1/analyticsReports/rep-1/instances") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "analyticsReportInstances",
+                  id: "inst-1",
+                  attributes: { granularity: "DAILY", processingDate: "2026-12-20" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (p === "/v1/analyticsReportInstances/inst-1/segments") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  type: "analyticsReportSegments",
+                  id: "seg-1",
+                  attributes: {
+                    checksum: "md5-abc",
+                    sizeInBytes: 512,
+                    url: "https://analytics-segments.apple.example/seg-1.tsv",
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+
+    const { registry, context } = createAppStoreConnectServer({
+      config: loadConfig({
+        ASC_TOOLSETS: "all",
+        ASC_DEFAULT_BUNDLE_ID: "com.example.resolved",
+      }),
+      client,
+    });
+    const byName = (n: string) => getTool(registry, n);
+
+    // 2. ASC_DEFAULT_BUNDLE_ID resolves once and caches across subsequent tool calls!
+    const subs = parseToolPayload(
+      await byName("asc_list_subscriptions").handler({}, context, noopProgress),
+    );
+    expect(subs.appId).toBe("9988776655");
+    expect(subs.missingMetadataCount).toBe(1);
+    const firstSub = (
+      subs.subscriptionGroups as Array<{
+        subscriptions: Array<{ subscriptionVersionIds: string[] }>;
+      }>
+    )[0]?.subscriptions[0];
+    expect(firstSub?.subscriptionVersionIds).toEqual(["subver-441"]);
+
+    const iaps = parseToolPayload(await byName("asc_list_iaps").handler({}, context, noopProgress));
+    expect(iaps.appId).toBe("9988776655");
+    expect(bundleLookupCalls).toBe(1); // Cached after first lookup!
+    expect(
+      (iaps.iaps as Array<{ inAppPurchaseVersionIds: string[] }>)[0]?.inAppPurchaseVersionIds,
+    ).toEqual(["iapver-441"]);
+
+    // Missing bundleId throws descriptive BUNDLE_ID_NOT_FOUND error
+    const missingBundleServer = createAppStoreConnectServer({
+      config: loadConfig({
+        ASC_TOOLSETS: "all",
+        ASC_DEFAULT_BUNDLE_ID: "com.example.missing",
+      }),
+      client,
+    });
+    await expect(
+      getTool(missingBundleServer.registry, "asc_list_versions").handler(
+        {},
+        missingBundleServer.context,
+        noopProgress,
+      ),
+    ).rejects.toThrow(/com\.example\.missing/);
+
+    // 3. asc_get_signing_inventory flags ITMS-90889 invalid profile + expiring cert & omits raw payloads
+    const signing = parseToolPayload(
+      await byName("asc_get_signing_inventory").handler({}, context, noopProgress),
+    );
+    expect(signing.bundleIdCount).toBe(1);
+    expect(signing.certificateCount).toBe(1);
+    expect((signing.warnings as string[]).some((w) => w.includes("ITMS-90889"))).toBe(true);
+    expect((signing.warnings as string[]).some((w) => w.includes("expires within 30 days"))).toBe(
+      true,
+    );
+    expect(JSON.stringify(signing)).not.toContain("SHOULD_NEVER_BE_ECHOED");
+
+    // 4. asc_get_build_diagnostics returns HANGS signature & weight
+    const diag = parseToolPayload(
+      await byName("asc_get_build_diagnostics").handler(
+        { buildId: "build-99", diagnosticType: "HANGS" },
+        context,
+        noopProgress,
+      ),
+    );
+    expect(diag.count).toBe(1);
+    expect((diag.signatures as Array<{ weight: number }>)[0]?.weight).toBe(68.4);
+
+    // 5. asc_get_analytics_summary drills down into reportId instances and instanceId TSV segment
+    const instances = parseToolPayload(
+      await byName("asc_get_analytics_summary").handler(
+        { reportId: "rep-1", granularity: "DAILY" },
+        context,
+        noopProgress,
+      ),
+    );
+    expect(instances.count).toBe(1);
+
+    const segPreview = parseToolPayload(
+      await byName("asc_get_analytics_summary").handler(
+        { instanceId: "inst-1", downloadSampleSegment: true },
+        context,
+        noopProgress,
+      ),
+    );
+    expect((segPreview.samplePreview as { totalRows: number }).totalRows).toBe(1);
+
+    // 6. runAuditLogCli formats human and --json output cleanly
+    const dir = makeTempDir();
+    const auditFile = join(dir, "cli-audit.jsonl");
+    writeFileSync(
+      auditFile,
+      `${JSON.stringify({
+        ts: "2026-12-26T12:00:00.000Z",
+        tool: "asc_update_app_info",
+        method: "PATCH",
+        path: "/v1/appInfos/info-1",
+        reason: "Normalize category",
+        dryRun: false,
+        outcome: "ok",
+      })}\n`,
+    );
+    const prevAuditEnv = process.env.ASC_AUDIT_LOG_PATH;
+    process.env.ASC_AUDIT_LOG_PATH = auditFile;
+    const stdoutChunks: string[] = [];
+    const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdoutChunks.push(String(chunk));
+      return true;
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(runAuditLogCli(["--limit", "5"])).toBe(0);
+      expect(runAuditLogCli(["--limit", "5", "--json"])).toBe(0);
+      const parsedJson = JSON.parse(stdoutChunks.join("")) as {
+        totalEntries: number;
+        shownEntries: number;
+      };
+      expect(parsedJson.totalEntries).toBe(1);
+      expect(parsedJson.shownEntries).toBe(1);
+    } finally {
+      writeSpy.mockRestore();
+      logSpy.mockRestore();
+      if (prevAuditEnv === undefined) delete process.env.ASC_AUDIT_LOG_PATH;
+      else process.env.ASC_AUDIT_LOG_PATH = prevAuditEnv;
+    }
   });
 });

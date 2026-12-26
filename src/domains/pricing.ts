@@ -22,7 +22,7 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
         appId: z.string().optional().describe("App Store Connect app ID."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
 
         const [schedRes, availRes] = await Promise.allSettled([
@@ -129,7 +129,7 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
           .describe("How many nearest tiers to return (default 10)."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const territory = String(args.territory ?? "USA").toUpperCase();
         const nearAmount = args.nearAmount as number | undefined;
         const nearCount = (args.nearCount as number | undefined) ?? 10;

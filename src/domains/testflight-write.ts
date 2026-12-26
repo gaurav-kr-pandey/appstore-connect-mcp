@@ -57,7 +57,7 @@ export function createTestFlightWriteTools(): RegisteredToolSpec[] {
         ...writeGateSchema,
       },
       async handler(args, ctx, progress) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const filePath = expandHome(String(args.filePath));
         const uti = inferBuildUti(filePath);
         const fileName = basename(filePath);
@@ -248,7 +248,7 @@ export function createTestFlightWriteTools(): RegisteredToolSpec[] {
         ...writeGateSchema,
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const planned: Array<{
           op: string;
@@ -465,7 +465,9 @@ export function createTestFlightWriteTools(): RegisteredToolSpec[] {
 
         const method = groupId ? "PATCH" : "POST";
         const path = groupId ? `/v1/betaGroups/${groupId}` : "/v1/betaGroups";
-        const appId = groupId ? undefined : resolveAppId(args.appId as string | undefined, ctx);
+        const appId = groupId
+          ? undefined
+          : await resolveAppId(args.appId as string | undefined, ctx);
         const body = groupId
           ? { data: { type: "betaGroups", id: groupId, attributes: attrs } }
           : {

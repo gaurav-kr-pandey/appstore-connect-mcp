@@ -28,6 +28,15 @@ const writeGateSchema = {
   reason: z.string().optional().describe("Human-readable reason recorded in the JSONL audit log."),
 };
 
+function normalizeCategoryId(input: string): string {
+  return input
+    .trim()
+    .replace(/&/g, " AND ")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
 export function createAppsWriteTools(): RegisteredToolSpec[] {
   return [
     {
@@ -54,12 +63,14 @@ export function createAppsWriteTools(): RegisteredToolSpec[] {
         primaryCategoryId: z
           .string()
           .optional()
-          .describe("Apple Category ID (e.g. 'PHOTO_AND_VIDEO', 'PRODUCTIVITY')."),
+          .describe(
+            "Apple Category ID or human-readable name (e.g. 'PHOTO_AND_VIDEO', 'Photo & Video', 'PRODUCTIVITY').",
+          ),
         secondaryCategoryId: z
           .string()
           .nullable()
           .optional()
-          .describe("Secondary Category ID (or null to clear)."),
+          .describe("Secondary Category ID or human-readable name (or null to clear)."),
         contentRightsDeclaration: z
           .enum(["DOES_NOT_USE_THIRD_PARTY_CONTENT", "USES_THIRD_PARTY_CONTENT"])
           .optional()
@@ -75,7 +86,7 @@ export function createAppsWriteTools(): RegisteredToolSpec[] {
         ...writeGateSchema,
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const locs =
           (args.localizations as Array<z.infer<typeof appInfoLocUpdateSchema>> | undefined) ?? [];
 
@@ -122,7 +133,10 @@ export function createAppsWriteTools(): RegisteredToolSpec[] {
           const relationships: Record<string, { data: { type: string; id: string } | null }> = {};
           if (args.primaryCategoryId !== undefined) {
             relationships.primaryCategory = {
-              data: { type: "appCategories", id: String(args.primaryCategoryId) },
+              data: {
+                type: "appCategories",
+                id: normalizeCategoryId(String(args.primaryCategoryId)),
+              },
             };
           }
           if (args.secondaryCategoryId !== undefined) {
@@ -130,7 +144,10 @@ export function createAppsWriteTools(): RegisteredToolSpec[] {
               data:
                 args.secondaryCategoryId === null
                   ? null
-                  : { type: "appCategories", id: String(args.secondaryCategoryId) },
+                  : {
+                      type: "appCategories",
+                      id: normalizeCategoryId(String(args.secondaryCategoryId)),
+                    },
             };
           }
           plannedOps.push({

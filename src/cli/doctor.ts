@@ -18,6 +18,13 @@ export async function runDoctorCli(): Promise<number> {
   console.log(
     `  Policy Config: ${loadedPolicy.sourcePath ?? "built-in Apple policy defaults (5.2.5 / 5.2.1 / 2.3.7)"}`,
   );
+  const defaultScope =
+    config.defaultAppId || loadedPolicy.policy.defaultAppId
+      ? `appId=${config.defaultAppId ?? loadedPolicy.policy.defaultAppId}`
+      : config.defaultBundleId
+        ? `bundleId=${config.defaultBundleId}`
+        : "none (pass appId per call or set ASC_DEFAULT_APP_ID / ASC_DEFAULT_BUNDLE_ID)";
+  console.log(`  Default Scope: ${defaultScope}`);
 
   let hasError = false;
 

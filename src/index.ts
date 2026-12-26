@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { runAuditLogCli } from "./cli/audit-log.js";
 import { runDoctorCli } from "./cli/doctor.js";
 import { runInitCli } from "./cli/init.js";
 import { createAppStoreConnectServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
@@ -16,9 +17,10 @@ async function main(): Promise<void> {
     process.stdout.write(
       `${SERVER_NAME} v${SERVER_VERSION} — Policy-Hardened App Store Connect MCP Server\n\n` +
         "Usage:\n" +
-        "  appstore-connect-mcp          Start MCP server over stdio\n" +
-        "  appstore-connect-mcp init     Interactive .p8 key setup & live auth verification\n" +
-        "  appstore-connect-mcp doctor   Read-only diagnostic of credentials, key perms, and API health\n" +
+        "  appstore-connect-mcp             Start MCP server over stdio\n" +
+        "  appstore-connect-mcp init        Interactive .p8 key setup & live auth verification\n" +
+        "  appstore-connect-mcp doctor      Read-only diagnostic of credentials, key perms, and API health\n" +
+        "  appstore-connect-mcp audit-log   Inspect recent local JSONL write audit log entries (--limit N, --json)\n" +
         "  appstore-connect-mcp --version\n",
     );
     return;
@@ -34,8 +36,28 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (arg === "audit-log") {
+    process.exitCode = runAuditLogCli();
+    return;
+  }
+
   const { server } = createAppStoreConnectServer();
   const transport = new StdioServerTransport();
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      await server.close();
+    } catch {
+      // Ignore close errors during exit
+    }
+    process.exit(0);
+  };
+  process.once("SIGINT", () => void shutdown());
+  process.once("SIGTERM", () => void shutdown());
+
   await server.connect(transport);
 }
 

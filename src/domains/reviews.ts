@@ -32,7 +32,7 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
           .describe("Max submissions to return (default 10)."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/reviewSubmissions`,
@@ -127,7 +127,7 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
           ),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const platform = (args.platform as string | undefined) ?? "macos";
         const submissionId = args.submissionId as string | undefined;
 
@@ -192,7 +192,7 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
           .describe("Concrete bullet list of fixes applied to address the rejection."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const submissionId = String(args.submissionId);
         const guideline = String(args.guideline);
         const versionString = String(args.versionString);

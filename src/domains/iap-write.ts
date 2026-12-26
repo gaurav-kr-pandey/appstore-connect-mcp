@@ -69,7 +69,7 @@ export function createIapWriteTools(): RegisteredToolSpec[] {
         ...writeGateSchema,
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const body = {
           data: {
             type: "inAppPurchases",
@@ -735,7 +735,9 @@ export function createIapWriteTools(): RegisteredToolSpec[] {
 
         const method = promoId ? "PATCH" : "POST";
         const path = promoId ? `/v1/promotedPurchases/${promoId}` : "/v1/promotedPurchases";
-        const appId = promoId ? undefined : resolveAppId(args.appId as string | undefined, ctx);
+        const appId = promoId
+          ? undefined
+          : await resolveAppId(args.appId as string | undefined, ctx);
         if (!promoId && !args.inAppPurchaseId) {
           throw new Error("Provide 'inAppPurchaseId' when creating a new Promoted IAP.");
         }

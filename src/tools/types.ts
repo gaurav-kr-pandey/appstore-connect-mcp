@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { AscApiError } from "../client/errors.js";
-import type { AscHttpClient } from "../client/http.js";
+import type { AscHttpClient, JsonApiDocument, JsonApiResource } from "../client/http.js";
 import type { ServerConfig, ToolsetName } from "../config.js";
 import type { PolicyConfig } from "../policy/config.js";
 import { redactSecrets, redactString } from "../security/redactor.js";
@@ -23,6 +23,7 @@ export interface ToolContext {
   policy: PolicyConfig;
   policySourcePath?: string;
   policyWarning?: string;
+  resolvedDefaultAppId?: string;
   auditLogger: WriteAuditLogger;
   getClient: () => AscHttpClient;
 }
@@ -48,19 +49,53 @@ export interface RegisteredToolSpec {
   ) => Promise<ToolResponse>;
 }
 
-export function resolveAppId(provided: string | undefined, ctx: ToolContext): string {
-  const id = provided?.trim() || ctx.config.defaultAppId || ctx.policy.defaultAppId;
-  if (!id) {
-    throw new AscApiError(
-      400,
-      "MISSING_APP_ID",
-      "Missing 'appId'. Pass appId explicitly, or set ASC_DEFAULT_APP_ID / .asc-policy.json defaultAppId.",
-      {
-        remediation: "Call asc_list_apps to find your app's numeric App Store Connect ID.",
-      },
-    );
+export async function resolveAppId(
+  provided: string | undefined,
+  ctx: ToolContext,
+): Promise<string> {
+  const direct =
+    provided?.trim() ||
+    ctx.config.defaultAppId ||
+    ctx.policy.defaultAppId ||
+    ctx.resolvedDefaultAppId;
+  if (direct) {
+    return direct;
   }
-  return id;
+
+  const bundleId = ctx.config.defaultBundleId?.trim();
+  if (bundleId) {
+    const client = ctx.getClient();
+    const doc = await client.get<JsonApiDocument<JsonApiResource[]>>("/v1/apps", {
+      "filter[bundleId]": bundleId,
+      limit: 2,
+    });
+    const matches = Array.isArray(doc.data) ? doc.data : [];
+    const exact =
+      matches.find((a) => a.attributes?.bundleId === bundleId) ??
+      (matches.length === 1 ? matches[0] : undefined);
+    if (!exact?.id) {
+      throw new AscApiError(
+        404,
+        "BUNDLE_ID_NOT_FOUND",
+        `Could not resolve ASC_DEFAULT_BUNDLE_ID '${bundleId}' to an App Store Connect app.`,
+        {
+          remediation:
+            "Verify ASC_DEFAULT_BUNDLE_ID matches an existing app in App Store Connect, or set numeric ASC_DEFAULT_APP_ID.",
+        },
+      );
+    }
+    ctx.resolvedDefaultAppId = exact.id;
+    return exact.id;
+  }
+
+  throw new AscApiError(
+    400,
+    "MISSING_APP_ID",
+    "Missing 'appId'. Pass appId explicitly, or set ASC_DEFAULT_APP_ID / ASC_DEFAULT_BUNDLE_ID / .asc-policy.json defaultAppId.",
+    {
+      remediation: "Call asc_list_apps to find your app's numeric App Store Connect ID.",
+    },
+  );
 }
 
 export function okResult(summary: string, data: Record<string, unknown>): ToolResponse {

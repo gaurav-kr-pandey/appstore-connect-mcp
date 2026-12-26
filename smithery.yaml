@@ -1,0 +1,51 @@
+# Smithery configuration file: https://smithery.ai/docs/build/project-config/smithery-yaml
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required:
+      - ascIssuerId
+      - ascKeyId
+      - ascPrivateKey
+    properties:
+      ascIssuerId:
+        type: string
+        description: App Store Connect API Issuer UUID
+      ascKeyId:
+        type: string
+        description: 10-character App Store Connect API Key ID
+      ascPrivateKey:
+        type: string
+        description: Raw PKCS#8 PEM or Base64-encoded .p8 private key contents
+      ascReadOnly:
+        type: boolean
+        default: true
+        description: Enforce dual-layer read-only mode (hides write tools and blocks non-GET HTTP requests)
+      ascToolsets:
+        type: string
+        default: audit,apps,versions,testflight,reviews,api
+        description: Comma-separated toolsets to expose (or "all" for all 72 tools)
+      ascDefaultAppId:
+        type: string
+        description: Optional default numeric App Store Connect App ID
+      ascDefaultBundleId:
+        type: string
+        description: Optional default Bundle ID (auto-resolved to App ID)
+      ascVendorNumber:
+        type: string
+        description: Optional Apple Vendor Number for Sales and Finance reports
+  commandFunction: |-
+    (config) => ({
+      command: 'node',
+      args: ['dist/index.js'],
+      env: {
+        ASC_ISSUER_ID: config.ascIssuerId,
+        ASC_KEY_ID: config.ascKeyId,
+        ASC_PRIVATE_KEY: config.ascPrivateKey,
+        ASC_READ_ONLY: config.ascReadOnly === false ? '0' : '1',
+        ...(config.ascToolsets ? { ASC_TOOLSETS: config.ascToolsets } : {}),
+        ...(config.ascDefaultAppId ? { ASC_DEFAULT_APP_ID: config.ascDefaultAppId } : {}),
+        ...(config.ascDefaultBundleId ? { ASC_DEFAULT_BUNDLE_ID: config.ascDefaultBundleId } : {}),
+        ...(config.ascVendorNumber ? { ASC_VENDOR_NUMBER: config.ascVendorNumber } : {})
+      }
+    })

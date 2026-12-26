@@ -38,7 +38,7 @@ export function createVersionsReadTools(): RegisteredToolSpec[] {
           .describe("Max versions to return (default 20)."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/appStoreVersions`,

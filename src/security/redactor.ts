@@ -12,6 +12,8 @@ const SECRET_KEYS = new Set([
   "password",
   "signingsecret",
   "webhooksecret",
+  "certificatecontent",
+  "profilecontent",
 ]);
 
 const PEM_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;

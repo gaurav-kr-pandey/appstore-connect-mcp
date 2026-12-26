@@ -1,0 +1,13 @@
+{
+  "$schema": "./schemas/asc-policy.schema.json",
+  "defaultAppId": "1234567890",
+  "defaultPlatform": "MAC_OS",
+  "minOsVersionFloor": "15.0",
+  "canonicalBrandName": "Example Studio",
+  "forbiddenBrandTypos": ["Exampl Studio"],
+  "competitorKeywords": ["CompetitorOne", "CompetitorTwo"],
+  "allowedAppleTrademarks": [],
+  "enforceGuideline525Trademarks": true,
+  "enforceGuideline237NoPriceInMetadata": true,
+  "requireManualReleaseBeforePriceCutover": true
+}

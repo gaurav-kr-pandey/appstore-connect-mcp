@@ -39,6 +39,10 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
           .array(z.string().min(1))
           .optional()
           .describe("Optional API 4.4.1 In-App Purchase Version IDs to bundle in this submission."),
+        subscriptionVersionIds: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Optional API 4.4.1 Subscription Version IDs to bundle in this submission."),
         acknowledgeRejectedResolved: z
           .boolean()
           .optional()
@@ -54,13 +58,14 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
         ...writeGateSchema,
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const versionId = String(args.versionId);
         const iapVersionIds = (args.inAppPurchaseVersionIds as string[] | undefined) ?? [];
+        const subVersionIds = (args.subscriptionVersionIds as string[] | undefined) ?? [];
         const client = ctx.getClient();
 
         // Pre-Submission Policy Gate (FR-03.6)
-        const [verDoc, infosDoc] = await Promise.all([
+        const [verDoc, infosDoc, promosRes] = await Promise.all([
           client.get<JsonApiDocument<JsonApiResource>>(`/v1/appStoreVersions/${versionId}`, {
             include: "build,appStoreVersionLocalizations,appStoreReviewDetail",
           }),
@@ -68,6 +73,11 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
             include: "appInfoLocalizations",
             limit: 5,
           }),
+          client
+            .get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/promotedPurchases`, {
+              limit: 50,
+            })
+            .catch(() => null),
         ]);
 
         const version = verDoc.data;
@@ -169,6 +179,57 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
           blockers.push(`[${f.guideline}] ${f.locale}.${f.field}: ${f.message}`);
         }
 
+        // Demo credentials consistency check
+        const reviewDetail = (verDoc.included ?? []).find(
+          (i) => i.type === "appStoreReviewDetails",
+        );
+        if (
+          reviewDetail?.attributes?.demoAccountRequired === true &&
+          (!reviewDetail.attributes?.demoAccountName ||
+            !reviewDetail.attributes?.demoAccountPassword)
+        ) {
+          blockers.push(
+            "App Review Detail has demoAccountRequired=true, but demoAccountName or demoAccountPassword is missing.",
+          );
+        }
+
+        // Incomplete draft Promoted IAP check
+        if (promosRes && Array.isArray(promosRes.data)) {
+          const incompletePromos = promosRes.data.filter(
+            (p) => p.attributes?.state === "MISSING_METADATA",
+          );
+          if (incompletePromos.length > 0) {
+            blockers.push(
+              `${incompletePromos.length} draft Promoted IAP(s) are stuck in MISSING_METADATA (upload 1024x1024 artwork or delete draft with asc_delete_promoted_iap).`,
+            );
+          }
+        }
+
+        // Media assetDeliveryState COMPLETE check on primary localization (best-effort)
+        const primaryVerLoc = verLocs[0];
+        if (primaryVerLoc?.id) {
+          try {
+            const ssDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
+              `/v1/appStoreVersionLocalizations/${primaryVerLoc.id}/appScreenshotSets`,
+              { include: "appScreenshots", limit: 20 },
+            );
+            for (const inc of ssDoc.included ?? []) {
+              if (inc.type !== "appScreenshots") continue;
+              const delivery = (inc.attributes?.assetDeliveryState ?? {}) as {
+                state?: string;
+                errors?: unknown[];
+              };
+              if (delivery.state && delivery.state !== "COMPLETE") {
+                blockers.push(
+                  `Screenshot '${String(inc.attributes?.fileName ?? inc.id)}' is still in state '${delivery.state}' (must reach COMPLETE before submission).`,
+                );
+              }
+            }
+          } catch {
+            // Best-effort screenshot processing check
+          }
+        }
+
         if (blockers.length > 0) {
           throw new Error(
             `Pre-submission policy gate BLOCKED review submission (${blockers.length} blocker(s)):\n- ${blockers.join("\n- ")}`,
@@ -192,6 +253,7 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
             versionState,
             attachedBuildId,
             inAppPurchaseVersionIds: iapVersionIds,
+            subscriptionVersionIds: subVersionIds,
             policyGatePassed: true,
             policyWarnings: lint.warningCount,
           }),
@@ -253,6 +315,29 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
               });
             }
 
+            // Attach optional API 4.4.1 Subscription Versions
+            for (const subVerId of subVersionIds) {
+              const subItem = await client.post<JsonApiDocument<JsonApiResource>>(
+                "/v1/reviewSubmissionItems",
+                {
+                  data: {
+                    type: "reviewSubmissionItems",
+                    relationships: {
+                      reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
+                      subscriptionVersion: {
+                        data: { type: "subscriptionVersions", id: subVerId },
+                      },
+                    },
+                  },
+                },
+              );
+              attachedItems.push({
+                type: "subscriptionVersion",
+                id: subVerId,
+                itemId: subItem.data?.id,
+              });
+            }
+
             // Submit for review
             const finalDoc = await client.patch<JsonApiDocument<JsonApiResource>>(
               `/v1/reviewSubmissions/${submissionId}`,
@@ -276,7 +361,7 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
 
         return okResult(
           dryRun
-            ? `Dry-run PASSED pre-submission policy gate for ${platform} v${versionString} (${1 + iapVersionIds.length} item(s) ready to submit).`
+            ? `Dry-run PASSED pre-submission policy gate for ${platform} v${versionString} (${1 + iapVersionIds.length + subVersionIds.length} item(s) ready to submit).`
             : `Submitted ${platform} v${versionString} to Apple App Review (submission ID: ${String((result as { submissionId?: string }).submissionId)}).`,
           { dryRun, ...result },
         );
@@ -612,7 +697,7 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
         ...writeGateSchema,
       },
       async handler(args, ctx, progress) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const versionId = String(args.versionId);
         const familyIapIds = (args.enableFamilySharingIapIds as string[] | undefined) ?? [];
         const priceCutover = args.appPriceCutover as

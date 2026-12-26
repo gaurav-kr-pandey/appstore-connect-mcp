@@ -69,7 +69,7 @@ export function createVersionsWriteTools(): RegisteredToolSpec[] {
         ...writeGateSchema,
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const attributes: Record<string, unknown> = {
           platform: args.platform,
           versionString: args.versionString,

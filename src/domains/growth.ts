@@ -82,7 +82,7 @@ export function createGrowthReadTools(): RegisteredToolSpec[] {
           .describe("Max reviews to return (default 25)."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/customerReviews`,
@@ -254,10 +254,74 @@ export function createGrowthReadTools(): RegisteredToolSpec[] {
       },
       inputSchema: {
         appId: z.string().optional().describe("App Store Connect app ID."),
+        reportId: z
+          .string()
+          .optional()
+          .describe("Optional analyticsReport ID to list available report instances."),
+        granularity: z
+          .enum(["DAILY", "WEEKLY", "MONTHLY"])
+          .optional()
+          .describe("Optional granularity filter when reportId is provided."),
+        instanceId: z
+          .string()
+          .optional()
+          .describe(
+            "Optional analyticsReportInstance ID to list (and optionally download) TSV segments.",
+          ),
+        downloadSampleSegment: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set true with instanceId to download and parse a 40-row preview of the first TSV segment.",
+          ),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
+
+        const instanceId = (args.instanceId as string | undefined)?.trim();
+        if (instanceId) {
+          const segDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
+            `/v1/analyticsReportInstances/${instanceId}/segments`,
+            { limit: 20 },
+          );
+          const segments = (Array.isArray(segDoc.data) ? segDoc.data : []).map((s) => ({
+            id: s.id,
+            checksum: s.attributes?.checksum ?? null,
+            sizeInBytes: s.attributes?.sizeInBytes ?? null,
+            url: (s.attributes?.url as string | undefined) ?? null,
+          }));
+          let samplePreview: ReturnType<typeof parseTsvReport> | null = null;
+          if (args.downloadSampleSegment === true && segments[0]?.url) {
+            const rawTsv = await client.downloadSignedUrlText(segments[0].url);
+            samplePreview = parseTsvReport(rawTsv, 40, false);
+          }
+          return okResult(
+            `Found ${segments.length} segment(s) for analytics report instance '${instanceId}'${samplePreview ? ` (downloaded ${samplePreview.totalRows} TSV row(s))` : ""}.`,
+            { appId, instanceId, count: segments.length, segments, samplePreview },
+          );
+        }
+
+        const reportId = (args.reportId as string | undefined)?.trim();
+        if (reportId) {
+          const instDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
+            `/v1/analyticsReports/${reportId}/instances`,
+            {
+              "filter[granularity]": args.granularity as string | undefined,
+              limit: 20,
+            },
+          );
+          const instances = (Array.isArray(instDoc.data) ? instDoc.data : []).map((inst) => ({
+            id: inst.id,
+            granularity: inst.attributes?.granularity ?? null,
+            processingDate: inst.attributes?.processingDate ?? null,
+          }));
+          return okResult(
+            `Found ${instances.length} report instance(s) for analytics report '${reportId}'.`,
+            { appId, reportId, count: instances.length, instances },
+          );
+        }
+
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/analyticsReportRequests`,
           { include: "reports", limit: 50 },
@@ -297,7 +361,7 @@ export function createGrowthReadTools(): RegisteredToolSpec[] {
         appId: z.string().optional().describe("App Store Connect app ID."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/accessibilityDeclarations`,

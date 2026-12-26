@@ -285,10 +285,10 @@ describe("Apps, Versions & TestFlight Writes", () => {
     ).rejects.toThrow(/Guideline 5.2.5/);
     expect(calls).toHaveLength(0);
 
-    // Clean update works
+    // Clean update works and normalizes human-readable "Photo & Video" -> "PHOTO_AND_VIDEO"
     await updateInfo.handler(
       {
-        primaryCategoryId: "VIDEO",
+        primaryCategoryId: "Photo & Video",
         localizations: [{ locale: "en-US", name: "Studio Capture", subtitle: "4K Video Capture" }],
         confirm: true,
         reason: "Update category and clean name",
@@ -296,9 +296,17 @@ describe("Apps, Versions & TestFlight Writes", () => {
       context,
       noopProgress,
     );
-    expect(calls.some((c) => c.method === "PATCH" && c.url.endsWith("/v1/appInfos/info-1"))).toBe(
-      true,
+    const infoPatch = calls.find(
+      (c) => c.method === "PATCH" && c.url.endsWith("/v1/appInfos/info-1"),
     );
+    expect(infoPatch).toBeDefined();
+    expect(
+      (
+        infoPatch?.body as {
+          data?: { relationships?: { primaryCategory?: { data?: { id?: string } } } };
+        }
+      )?.data?.relationships?.primaryCategory?.data?.id,
+    ).toBe("PHOTO_AND_VIDEO");
 
     // Contract test for exact wire key `visibleInAppStore`
     const updateTag = getTool(registry, "asc_update_app_tag_visibility");
@@ -1628,6 +1636,164 @@ describe("Pre-Submission Policy Gate & Fail-Stop Launch Cutover", () => {
       cutoverCalls.some(
         (c) =>
           c.method === "PATCH" && c.url.endsWith("/v1/appStoreVersionPhasedReleases/existing-pr-9"),
+      ),
+    ).toBe(true);
+  });
+
+  it("asc_create_and_submit_review blocks missing demo password, MISSING_METADATA promoted IAP, and AWAITING_UPLOAD screenshot, then bundles subscriptionVersionIds", async () => {
+    const dir = makeTempDir();
+    let demoPassword: string | null = null;
+    let promoState = "MISSING_METADATA";
+    let screenshotState = "AWAITING_UPLOAD";
+
+    const { client, calls } = makeStatefulMockClient((call) => {
+      if (call.method === "GET" && call.url.includes("/v1/appStoreVersions/ver-gate")) {
+        return {
+          body: {
+            data: {
+              type: "appStoreVersions",
+              id: "ver-gate",
+              attributes: {
+                versionString: "1.1.0",
+                platform: "MAC_OS",
+                appVersionState: "PREPARE_FOR_SUBMISSION",
+              },
+              relationships: { build: { data: { type: "builds", id: "b-ok" } } },
+            },
+            included: [
+              {
+                type: "appStoreVersionLocalizations",
+                id: "vl-en",
+                attributes: { locale: "en-US", keywords: "studio,video" },
+              },
+              {
+                type: "appStoreReviewDetails",
+                id: "rd-gate",
+                attributes: {
+                  demoAccountRequired: true,
+                  demoAccountName: "reviewer@example.com",
+                  demoAccountPassword: demoPassword,
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (call.method === "GET" && call.url.includes("/appInfos")) {
+        return {
+          body: {
+            data: [{ type: "appInfos", id: "info-1" }],
+            included: [
+              {
+                type: "appInfoLocalizations",
+                id: "il-1",
+                attributes: { locale: "en-US", name: "ClipCraft Studio", subtitle: "4K Capture" },
+              },
+            ],
+          },
+        };
+      }
+      if (call.method === "GET" && call.url.includes("/promotedPurchases")) {
+        return {
+          body: {
+            data: [
+              { type: "promotedPurchases", id: "promo-draft", attributes: { state: promoState } },
+            ],
+          },
+        };
+      }
+      if (call.method === "GET" && call.url.includes("/appScreenshotSets")) {
+        return {
+          body: {
+            data: [{ type: "appScreenshotSets", id: "set-1" }],
+            included: [
+              {
+                type: "appScreenshots",
+                id: "ss-pending",
+                attributes: {
+                  fileName: "hero.png",
+                  assetDeliveryState: { state: screenshotState },
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (call.method === "GET" && call.url.includes("/v1/builds/b-ok")) {
+        return {
+          body: {
+            data: {
+              type: "builds",
+              id: "b-ok",
+              attributes: {
+                processingState: "VALID",
+                expired: false,
+                usesNonExemptEncryption: false,
+              },
+            },
+            included: [
+              { type: "buildBundles", id: "bb-1", attributes: { minimumOsVersion: "15.0" } },
+            ],
+          },
+        };
+      }
+      if (call.method === "POST" && call.url.endsWith("/v1/reviewSubmissions")) {
+        return { status: 201, body: { data: { id: "sub-441" } } };
+      }
+      if (call.method === "POST" && call.url.endsWith("/v1/reviewSubmissionItems")) {
+        return { status: 201, body: { data: { id: "item-sub-441" } } };
+      }
+      return {
+        status: 200,
+        body: { data: { id: "sub-441", attributes: { state: "WAITING_FOR_REVIEW" } } },
+      };
+    });
+
+    const { registry, context } = createAppStoreConnectServer({
+      config: loadConfig({
+        ASC_TOOLSETS: "all",
+        ASC_DEFAULT_APP_ID: "1234567890",
+        ASC_AUDIT_LOG_PATH: join(dir, "audit.jsonl"),
+      }),
+      client,
+    });
+    const submit = getTool(registry, "asc_create_and_submit_review");
+
+    // All 3 new pre-submission gate blockers fire simultaneously!
+    await expect(
+      submit.handler(
+        { versionId: "ver-gate", confirm: true, reason: "Expect 3 blockers" },
+        context,
+        noopProgress,
+      ),
+    ).rejects.toThrow(
+      /demoAccountRequired=true[\s\S]*Promoted IAP[\s\S]*hero\.png[\s\S]*AWAITING_UPLOAD/,
+    );
+
+    // Resolve all 3 blockers and bundle an API 4.4.1 subscriptionVersion
+    demoPassword = "valid-review-password";
+    promoState = "APPROVED";
+    screenshotState = "COMPLETE";
+    const ok = await submit.handler(
+      {
+        versionId: "ver-gate",
+        subscriptionVersionIds: ["subver-441"],
+        confirm: true,
+        reason: "Submit v1.1.0 with subscriptionVersion",
+      },
+      context,
+      noopProgress,
+    );
+    expect((ok.structuredContent as { submissionId: string }).submissionId).toBe("sub-441");
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "POST" &&
+          c.url.endsWith("/v1/reviewSubmissionItems") &&
+          Boolean(
+            (c.body as { data: { relationships: { subscriptionVersion?: unknown } } }).data
+              .relationships.subscriptionVersion,
+          ),
       ),
     ).toBe(true);
   });

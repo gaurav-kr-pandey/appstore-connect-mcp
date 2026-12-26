@@ -55,9 +55,9 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
       ASC_READ_ONLY: "1",
     });
 
-    // 1. Tools: ASC_READ_ONLY=1 + ASC_TOOLSETS=all -> 32 read-only tools, ZERO write tools
+    // 1. Tools: ASC_READ_ONLY=1 + ASC_TOOLSETS=all -> 35 read-only tools, ZERO write tools
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(32);
+    expect(tools).toHaveLength(35);
     expect(tools.some((t) => t.name === "asc_api_mutate")).toBe(false);
     for (const t of tools) {
       expect(t.annotations?.readOnlyHint).toBe(true);
@@ -266,14 +266,14 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
     }
   });
 
-  it("exposes 37 default tools and all 69 tools when ASC_TOOLSETS=all without ASC_READ_ONLY", async () => {
+  it("exposes 39 default tools and all 72 tools when ASC_TOOLSETS=all without ASC_READ_ONLY", async () => {
     const defaultClient = await connectStdioServer({});
     const { tools: defaultTools } = await defaultClient.listTools();
-    expect(defaultTools).toHaveLength(37);
+    expect(defaultTools).toHaveLength(39);
 
     const allClient = await connectStdioServer({ ASC_TOOLSETS: "all" });
     const { tools: allTools } = await allClient.listTools();
-    expect(allTools).toHaveLength(69);
+    expect(allTools).toHaveLength(72);
 
     const mutate = allTools.find((t) => t.name === "asc_api_mutate");
     expect(mutate?.annotations?.readOnlyHint).toBe(false);
@@ -358,9 +358,33 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
         ASC_ISSUER_ID: issuer,
         ASC_KEY_ID: "TESTKEY123",
         ASC_PRIVATE_KEY_PATH: savedKey,
+        ASC_DEFAULT_BUNDLE_ID: "com.example.recorder",
       });
       expect(doc.code).toBe(0);
       expect(doc.out).toContain("[PASS] Live API:");
+      expect(doc.out).toContain("bundleId=com.example.recorder");
+
+      const auditLogPath = join(tmp, "e2e-audit.jsonl");
+      writeFileSync(
+        auditLogPath,
+        `${JSON.stringify({
+          ts: "2026-12-26T15:00:00.000Z",
+          tool: "asc_create_version",
+          method: "POST",
+          path: "/v1/appStoreVersions",
+          reason: "Create v1.2.0",
+          dryRun: true,
+          outcome: "dry_run",
+        })}\n`,
+      );
+      const auditCli = await runBin(["audit-log", "--limit", "10", "--json"], {
+        ASC_AUDIT_LOG_PATH: auditLogPath,
+      });
+      expect(auditCli.code).toBe(0);
+      expect(JSON.parse(auditCli.out)).toMatchObject({
+        totalEntries: 1,
+        shownEntries: 1,
+      });
     } finally {
       fixture.closeAllConnections();
       if (fixture.listening) await new Promise<void>((r) => fixture.close(() => r()));

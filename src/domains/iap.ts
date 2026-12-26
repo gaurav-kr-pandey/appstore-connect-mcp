@@ -50,7 +50,7 @@ export function createIapReadTools(): RegisteredToolSpec[] {
           .describe("Optional IAP type filter."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/inAppPurchasesV2`,
@@ -58,7 +58,7 @@ export function createIapReadTools(): RegisteredToolSpec[] {
             "filter[state]": args.state as string | undefined,
             "filter[inAppPurchaseType]": args.inAppPurchaseType as string | undefined,
             include:
-              "inAppPurchaseLocalizations,appStoreReviewScreenshot,iapPriceSchedule,inAppPurchaseAvailability,promotedPurchase",
+              "inAppPurchaseLocalizations,appStoreReviewScreenshot,iapPriceSchedule,inAppPurchaseAvailability,promotedPurchase,versions",
             limit: 200,
           },
         );
@@ -87,6 +87,8 @@ export function createIapReadTools(): RegisteredToolSpec[] {
             | null
             | undefined;
           const promo = promoRef?.id ? byKey.get(`promotedPurchases:${promoRef.id}`) : undefined;
+          const versionRefs =
+            (iap.relationships?.versions?.data as Array<{ id: string }> | undefined) ?? [];
 
           return {
             id: iap.id,
@@ -101,6 +103,7 @@ export function createIapReadTools(): RegisteredToolSpec[] {
             hasAvailability: Boolean(iap.relationships?.inAppPurchaseAvailability?.data),
             reviewScreenshotState: ss ? (ssDelivery.state ?? "UNKNOWN") : "MISSING",
             promotedPurchaseState: promo ? (promo.attributes?.state ?? "CONFIGURED") : null,
+            inAppPurchaseVersionIds: versionRefs.map((v) => v.id),
           };
         });
 
@@ -134,13 +137,16 @@ export function createIapReadTools(): RegisteredToolSpec[] {
           `/v2/inAppPurchases/${iapId}`,
           {
             include:
-              "inAppPurchaseLocalizations,appStoreReviewScreenshot,iapPriceSchedule,inAppPurchaseAvailability,promotedPurchase,images",
+              "inAppPurchaseLocalizations,appStoreReviewScreenshot,iapPriceSchedule,inAppPurchaseAvailability,promotedPurchase,images,versions",
           },
         );
         const iap = doc.data;
         if (!iap) throw new Error(`IAP '${iapId}' not found.`);
 
         const included = doc.included ?? [];
+        const iapVersions = included
+          .filter((i) => i.type === "inAppPurchaseVersions")
+          .map((v) => v.id);
         const locs = included.filter((i) => i.type === "inAppPurchaseLocalizations");
         const ss = included.find((i) => i.type === "inAppPurchaseAppStoreReviewScreenshots");
         const priceSched = included.find((i) => i.type === "inAppPurchasePriceSchedules");
@@ -198,6 +204,7 @@ export function createIapReadTools(): RegisteredToolSpec[] {
             productId: iap.attributes?.productId,
             state,
             familySharable: iap.attributes?.familySharable ?? false,
+            inAppPurchaseVersionIds: iapVersions,
             readyToBundle: blockers.length === 0,
             blockers,
             localizations: locs.map((l) => ({
@@ -292,7 +299,7 @@ export function createIapReadTools(): RegisteredToolSpec[] {
         appId: z.string().optional().describe("App Store Connect app ID."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/promotedPurchases`,
@@ -314,6 +321,109 @@ export function createIapReadTools(): RegisteredToolSpec[] {
           count: promos.length,
           promotedPurchases: promos,
         });
+      },
+    },
+    {
+      name: "asc_list_subscriptions",
+      toolset: "iap",
+      isWrite: false,
+      description:
+        "List Auto-Renewable Subscription Groups and Subscriptions for an app including productId, state, subscriptionPeriod, groupLevel, Family Sharing, MISSING_METADATA count, and API 4.4.1 subscriptionVersionIds.",
+      annotations: {
+        title: "List Subscription Groups & Auto-Renewable Subscriptions",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        appId: z.string().optional().describe("App Store Connect app ID."),
+        state: z
+          .enum([
+            "MISSING_METADATA",
+            "READY_TO_SUBMIT",
+            "WAITING_FOR_REVIEW",
+            "IN_REVIEW",
+            "DEVELOPER_ACTION_NEEDED",
+            "PENDING_BINARY_APPROVAL",
+            "APPROVED",
+            "DEVELOPER_REMOVED_FROM_SALE",
+            "REMOVED_FROM_SALE",
+            "REJECTED",
+          ])
+          .optional()
+          .describe("Optional subscription state filter."),
+      },
+      async handler(args, ctx) {
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
+        const client = ctx.getClient();
+        const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
+          `/v1/apps/${appId}/subscriptionGroups`,
+          {
+            "filter[subscriptions.state]": args.state as string | undefined,
+            include: "subscriptions,subscriptionGroupLocalizations,versions",
+            limit: 100,
+          },
+        );
+
+        const included = doc.included ?? [];
+        const subMap = new Map<string, JsonApiResource>();
+        const locMap = new Map<string, JsonApiResource>();
+        for (const inc of included) {
+          if (inc.type === "subscriptions") subMap.set(inc.id, inc);
+          if (inc.type === "subscriptionGroupLocalizations") locMap.set(inc.id, inc);
+        }
+
+        let totalSubscriptions = 0;
+        let missingMetadataCount = 0;
+        const subscriptionGroups = (Array.isArray(doc.data) ? doc.data : []).map((grp) => {
+          const subRefs =
+            (grp.relationships?.subscriptions?.data as Array<{ id: string }> | undefined) ?? [];
+          const locRefs =
+            (grp.relationships?.subscriptionGroupLocalizations?.data as
+              | Array<{ id: string }>
+              | undefined) ?? [];
+          const grpVerRefs =
+            (grp.relationships?.versions?.data as Array<{ id: string }> | undefined) ?? [];
+
+          const subscriptions = subRefs.map((ref) => {
+            totalSubscriptions += 1;
+            const s = subMap.get(ref.id);
+            const st = String(s?.attributes?.state ?? "UNKNOWN");
+            if (st === "MISSING_METADATA") missingMetadataCount += 1;
+            const subVers =
+              (s?.relationships?.versions?.data as Array<{ id: string }> | undefined) ?? [];
+            return {
+              id: ref.id,
+              name: s?.attributes?.name ?? null,
+              productId: s?.attributes?.productId ?? null,
+              state: st,
+              subscriptionPeriod: s?.attributes?.subscriptionPeriod ?? null,
+              groupLevel: s?.attributes?.groupLevel ?? null,
+              familySharable: s?.attributes?.familySharable ?? false,
+              subscriptionVersionIds: subVers.map((v) => v.id),
+            };
+          });
+
+          return {
+            id: grp.id,
+            referenceName: grp.attributes?.referenceName ?? null,
+            localizationCount: locRefs.filter((r) => locMap.has(r.id)).length || locRefs.length,
+            subscriptionGroupVersionIds: grpVerRefs.map((v) => v.id),
+            subscriptions,
+          };
+        });
+
+        return okResult(
+          `Found ${subscriptionGroups.length} Subscription Group(s) and ${totalSubscriptions} Subscription(s) for app ${appId} (${missingMetadataCount} MISSING_METADATA).`,
+          {
+            appId,
+            groupCount: subscriptionGroups.length,
+            subscriptionCount: totalSubscriptions,
+            missingMetadataCount,
+            subscriptionGroups,
+          },
+        );
       },
     },
   ];

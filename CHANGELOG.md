@@ -2,6 +2,24 @@
 
 All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **3 New Read-Only Diagnostic & Inventory Tools (72 total tools: 35 read-only + 37 write; 39 default <= 40 budget):**
+  - `asc_get_signing_inventory` (`apps` toolset): Summarizes Bundle IDs (and enabled capabilities), Provisioning Profiles (flagging `INVALID`/expired profiles causing `ITMS-90889`), and Signing Certificates (flagging expired or expiring-within-30-days certs while omitting/redacting raw `certificateContent`/`profileContent`).
+  - `asc_get_build_diagnostics` (`testflight` toolset): Fetches Apple's diagnostic signatures (`DISK_WRITES`, `HANGS`, `LAUNCHES`) with weight percentages and optimization insights for a build.
+  - `asc_list_subscriptions` (`iap` toolset): Lists auto-renewable Subscription Groups, individual Subscriptions, `MISSING_METADATA` readiness counts, and Apple API 4.4.1 `subscriptionVersionIds`.
+- **CLI Audit-Log Viewer & Graceful Shutdown:** Added `appstore-connect-mcp audit-log [--limit N] [--json]` (`src/cli/audit-log.ts`) for inspecting local redacted write history and clean `SIGINT`/`SIGTERM` MCP server shutdown.
+- **Agent Skill, Ecosystem Discovery & Official MCP Inspector Suite:** Added installable [`skills/appstore-connect/SKILL.md`](skills/appstore-connect/SKILL.md), [`llms.txt`](llms.txt), [`glama.json`](glama.json), [`smithery.yaml`](smithery.yaml), [`.asc-policy.example.json`](.asc-policy.example.json), and `npm run test:inspector` (`scripts/test-mcp-inspector.mjs`) validating tools, resources, prompts, and policy linting via `@modelcontextprotocol/inspector --cli`.
+
+### Improved & Fixed
+
+- **Automatic `ASC_DEFAULT_BUNDLE_ID` Resolution (`FR-01.1`):** All app-scoped tools now auto-resolve and cache `ASC_DEFAULT_BUNDLE_ID` via `/v1/apps?filter[bundleId]=...` when `appId` and `ASC_DEFAULT_APP_ID` are omitted.
+- **Expanded Pre-Submission Policy Gate & API 4.4.1 Bundling (`FR-03.6`, `FR-08.1`, `FR-10.3`):** `asc_create_and_submit_review` now supports `subscriptionVersionIds` alongside `inAppPurchaseVersionIds`, and blocks missing demo credentials (`demoAccountRequired=true`), `MISSING_METADATA` draft `promotedPurchases`, and incomplete primary-locale screenshots before submission. `asc_list_iaps` and `asc_diagnose_iap_readiness` now surface `inAppPurchaseVersionIds`.
+- **Human-Readable Category Normalization & Deep Analytics Drill-Down (`FR-06.1`, `FR-11.4`):** `asc_update_app_info` normalizes human labels like `"Photo & Video"` to `"PHOTO_AND_VIDEO"`, and `asc_get_analytics_summary` supports `reportId` instance listing, `instanceId` segment listing, and `downloadSampleSegment: true` signed TSV previews.
+- **OpenAPI v4.6.1 Wire-Contract & Upload Hardening:** Verified all domain HTTP endpoints, query filters, and `include`/`sort` enums against Apple OpenAPI `v4.6.1` in CI; hardened partial `FileHandle.read` chunk loops, full-file ISO BMFF `moov`/`mvhd` video inspection, JPEG `0xFF` fill-byte parsing, 10-slot screenshot replacement (`deleteFirstWhenFull`), serialized rate limiting, and lean production builds (`sourceMap: false`).
+
 ## [1.0.0] - 2026-12-21
 
 ### Changed & Added

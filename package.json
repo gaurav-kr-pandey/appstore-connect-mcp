@@ -24,7 +24,9 @@
     "testflight",
     "aso",
     "app-review",
-    "in-app-purchases"
+    "in-app-purchases",
+    "subscriptions",
+    "openapi"
   ],
   "bin": {
     "appstore-connect-mcp": "./dist/index.js"
@@ -33,7 +35,9 @@
   "files": [
     "dist",
     "schemas",
+    "skills",
     "server.json",
+    "llms.txt",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -45,6 +49,7 @@
     "node": ">=20.0.0"
   },
   "scripts": {
+    "prebuild": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\"",
     "build": "tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
@@ -54,6 +59,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:inspector": "node scripts/test-mcp-inspector.mjs",
     "update:openapi": "tsx scripts/update-openapi.ts",
     "check:openapi": "tsx scripts/generate-openapi-index.ts --check",
     "check:pii": "node scripts/check-public-hygiene.mjs",

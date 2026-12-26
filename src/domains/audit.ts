@@ -187,6 +187,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
             readOnlyMode: ctx.config.readOnly,
             activeToolsets: Array.from(ctx.config.toolsets),
             defaultAppId: ctx.config.defaultAppId ?? ctx.policy.defaultAppId ?? null,
+            defaultBundleId: ctx.config.defaultBundleId ?? null,
             checks,
           },
         );
@@ -266,7 +267,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
           ),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const requestedPlatform =
           (args.platform as string | undefined) ?? ctx.policy.defaultPlatform;
         const client = ctx.getClient();
@@ -772,7 +773,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
         versionId: z.string().min(1).describe("Target App Store Version UUID to compare against."),
       },
       async handler(args, ctx) {
-        const appId = resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const versionId = String(args.versionId);
         const filePath = expandHome(String(args.filePath));
         if (!existsSync(filePath)) throw new Error(`Local metadata file not found: ${filePath}`);

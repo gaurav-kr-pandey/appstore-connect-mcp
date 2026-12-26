@@ -184,7 +184,7 @@ export function createGrowthWriteTools(): RegisteredToolSpec[] {
           body = { data: { type: "accessibilityDeclarations", id: declId, attributes: attrs } };
           resourceId = declId;
         } else {
-          const appId = resolveAppId(args.appId as string | undefined, ctx);
+          const appId = await resolveAppId(args.appId as string | undefined, ctx);
           if (!args.deviceFamily) {
             throw new Error("Creating an accessibility declaration requires 'deviceFamily'.");
           }
@@ -288,7 +288,7 @@ export function createGrowthWriteTools(): RegisteredToolSpec[] {
 
         const method = nomId ? "PATCH" : "POST";
         const path = nomId ? `/v1/nominations/${nomId}` : "/v1/nominations";
-        const appId = nomId ? undefined : resolveAppId(args.appId as string | undefined, ctx);
+        const appId = nomId ? undefined : await resolveAppId(args.appId as string | undefined, ctx);
 
         const body = nomId
           ? { data: { type: "nominations", id: nomId, attributes: attrs } }
