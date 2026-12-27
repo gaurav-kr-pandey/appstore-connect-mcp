@@ -8,7 +8,7 @@ import {
   RedirectBlockedError,
   translateAscHttpError,
 } from "../src/client/errors.js";
-import { AscHttpClient, parseNextCursor } from "../src/client/http.js";
+import { AscHttpClient, parseAscRateLimitHeader, parseNextCursor } from "../src/client/http.js";
 import { parseTsvReport } from "../src/domains/growth.js";
 
 function makeTokenManager(): AscTokenManager {
@@ -297,6 +297,97 @@ describe("AscHttpClient hardening", () => {
       | RequestInit
       | undefined;
     expect(init?.headers).toBeUndefined();
+  });
+
+  it("parses Apple X-Rate-Limit headers and proactively throttles low/critical rolling-hour quota", async () => {
+    expect(parseAscRateLimitHeader(null)).toEqual({});
+    expect(parseAscRateLimitHeader("user-hour-lim:3500;user-hour-rem:80;")).toEqual({
+      hourlyLimit: 3500,
+      hourlyRemaining: 80,
+    });
+    expect(parseAscRateLimitHeader("malformed;user-hour-rem:12;bad:abc")).toEqual({
+      hourlyRemaining: 12,
+    });
+
+    const sleeps: number[] = [];
+    let callIdx = 0;
+    const rateHeaders = [
+      "user-hour-lim:3500;user-hour-rem:80;", // triggers 400ms pacing on next call
+      "user-hour-lim:3500;user-hour-rem:10;", // triggers 1500ms pacing on next call
+      "user-hour-lim:3500;user-hour-rem:500;", // recovers above threshold
+    ];
+    const client = new AscHttpClient(makeTokenManager(), {
+      baseUrl: "https://api.appstoreconnect.apple.com",
+      readOnly: true,
+      debug: true,
+      fetchImpl: vi.fn(async () => {
+        const hdr = rateHeaders[callIdx++] ?? "user-hour-lim:3500;user-hour-rem:500;";
+        return jsonResponse(200, { data: [] }, { "x-rate-limit": hdr });
+      }) as unknown as typeof fetch,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await client.get("/v1/apps", { include: ["appInfos", "builds"] });
+      expect(client.getRateLimitSnapshot()).toEqual({ hourlyLimit: 3500, hourlyRemaining: 80 });
+      await client.get("apps"); // unprefixed + non-leading-slash path normalized to /v1/apps, sleeps 400ms
+      expect(sleeps).toContain(400);
+      expect(client.getRateLimitSnapshot().hourlyRemaining).toBe(10);
+      await client.get("/v1/apps"); // sleeps 1500ms due to critical <=25 remaining
+      expect(sleeps).toContain(1500);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("retries transient 5xx/429/network errors on putPresignedChunk, but immediately fails 3xx redirects and 4xx errors", async () => {
+    const sleeps: number[] = [];
+    let attempt = 0;
+    const client = new AscHttpClient(makeTokenManager(), {
+      baseUrl: "https://api.appstoreconnect.apple.com",
+      readOnly: false,
+      maxChunkPutRetries: 3,
+      fetchImpl: vi.fn(async (input: string | URL) => {
+        const u = String(input);
+        if (u.includes("/redirect")) {
+          return new Response(null, { status: 307, headers: { location: "https://evil.example" } });
+        }
+        if (u.includes("/expired-403")) {
+          return new Response("SignatureDoesNotMatch", { status: 403 });
+        }
+        attempt += 1;
+        if (attempt === 1) throw new Error("ECONNRESET");
+        if (attempt === 2) {
+          return new Response("SlowDown", { status: 429, headers: { "retry-after": "1" } });
+        }
+        return new Response(null, { status: 200 });
+      }) as unknown as typeof fetch,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    await client.putPresignedChunk(
+      "https://uploads.apple.example/part-1",
+      { "Content-Type": "application/octet-stream" },
+      Buffer.from("chunk-bytes"),
+    );
+    expect(attempt).toBe(3);
+    expect(sleeps).toEqual([800, 1000]);
+
+    // 3xx redirect fails immediately on attempt 1
+    await expect(
+      client.putPresignedChunk("https://uploads.apple.example/redirect", {}, Buffer.from("x")),
+    ).rejects.toBeInstanceOf(RedirectBlockedError);
+
+    // 403 client error fails immediately without retry
+    const sleepsBefore403 = sleeps.length;
+    await expect(
+      client.putPresignedChunk("https://uploads.apple.example/expired-403", {}, Buffer.from("x")),
+    ).rejects.toThrow(/HTTP 403/);
+    expect(sleeps.length).toBe(sleepsBefore403);
   });
 });
 

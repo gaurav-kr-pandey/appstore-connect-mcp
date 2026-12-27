@@ -26,6 +26,11 @@ export interface JsonApiDocument<T = JsonApiResource | JsonApiResource[]> {
   meta?: Record<string, unknown>;
 }
 
+export interface AscRateLimitSnapshot {
+  hourlyLimit?: number;
+  hourlyRemaining?: number;
+}
+
 export interface AscHttpClientOptions {
   baseUrl: string;
   readOnly: boolean;
@@ -33,6 +38,9 @@ export interface AscHttpClientOptions {
   maxRequestsPerMinute?: number;
   defaultTimeoutMs?: number;
   maxGetRetries?: number;
+  maxChunkPutRetries?: number;
+  lowQuotaThreshold?: number;
+  criticalQuotaThreshold?: number;
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
 }
@@ -47,9 +55,36 @@ export interface PaginateResult {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_GET_RETRIES = 3;
+const MAX_CHUNK_PUT_RETRIES = 3;
 const INITIAL_RETRY_DELAY_MS = 800;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_REQUESTS_PER_MINUTE = 50;
+const DEFAULT_LOW_QUOTA_THRESHOLD = 100;
+const DEFAULT_CRITICAL_QUOTA_THRESHOLD = 25;
+const LOW_QUOTA_PACING_MS = 400;
+const CRITICAL_QUOTA_PACING_MS = 1_500;
+
+/**
+ * Parses Apple's `X-Rate-Limit` response header (e.g. `user-hour-lim:3500;user-hour-rem:85;`).
+ */
+export function parseAscRateLimitHeader(
+  headerValue: string | null | undefined,
+): AscRateLimitSnapshot {
+  if (!headerValue?.trim()) return {};
+  const snapshot: AscRateLimitSnapshot = {};
+  for (const part of headerValue.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const colonIdx = trimmed.indexOf(":");
+    if (colonIdx <= 0) continue;
+    const key = trimmed.slice(0, colonIdx).trim().toLowerCase();
+    const val = Number.parseInt(trimmed.slice(colonIdx + 1).trim(), 10);
+    if (!Number.isFinite(val) || val < 0) continue;
+    if (key === "user-hour-lim") snapshot.hourlyLimit = val;
+    else if (key === "user-hour-rem") snapshot.hourlyRemaining = val;
+  }
+  return snapshot;
+}
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -93,10 +128,14 @@ export class AscHttpClient {
   private readonly maxRequestsPerMinute: number;
   private readonly defaultTimeoutMs: number;
   private readonly maxGetRetries: number;
+  private readonly maxChunkPutRetries: number;
+  private readonly lowQuotaThreshold: number;
+  private readonly criticalQuotaThreshold: number;
   private readonly fetchImpl: typeof fetch;
   private readonly sleepImpl: (ms: number) => Promise<void>;
   private readonly requestTimestamps: number[] = [];
   private rateLimitChain: Promise<void> = Promise.resolve();
+  private latestRateLimit: AscRateLimitSnapshot = {};
 
   constructor(
     private readonly tokenManager: AscTokenManager,
@@ -108,12 +147,39 @@ export class AscHttpClient {
     this.maxRequestsPerMinute = options.maxRequestsPerMinute ?? DEFAULT_MAX_REQUESTS_PER_MINUTE;
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxGetRetries = options.maxGetRetries ?? MAX_GET_RETRIES;
+    this.maxChunkPutRetries = Math.max(1, options.maxChunkPutRetries ?? MAX_CHUNK_PUT_RETRIES);
+    this.lowQuotaThreshold = options.lowQuotaThreshold ?? DEFAULT_LOW_QUOTA_THRESHOLD;
+    this.criticalQuotaThreshold =
+      options.criticalQuotaThreshold ?? DEFAULT_CRITICAL_QUOTA_THRESHOLD;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.sleepImpl = options.sleepImpl ?? defaultSleep;
   }
 
+  getRateLimitSnapshot(): AscRateLimitSnapshot {
+    return { ...this.latestRateLimit };
+  }
+
+  private recordUpstreamRateLimit(headerValue: string | null): void {
+    const parsed = parseAscRateLimitHeader(headerValue);
+    if (parsed.hourlyLimit !== undefined || parsed.hourlyRemaining !== undefined) {
+      this.latestRateLimit = {
+        hourlyLimit: parsed.hourlyLimit ?? this.latestRateLimit.hourlyLimit,
+        hourlyRemaining: parsed.hourlyRemaining ?? this.latestRateLimit.hourlyRemaining,
+      };
+    }
+  }
+
   private async enforceRateLimit(): Promise<void> {
     const next = this.rateLimitChain.then(async () => {
+      const rem = this.latestRateLimit.hourlyRemaining;
+      if (rem !== undefined) {
+        if (rem <= this.criticalQuotaThreshold) {
+          await this.sleepImpl(CRITICAL_QUOTA_PACING_MS);
+        } else if (rem <= this.lowQuotaThreshold) {
+          await this.sleepImpl(LOW_QUOTA_PACING_MS);
+        }
+      }
+
       const now = Date.now();
       while (
         this.requestTimestamps.length > 0 &&
@@ -195,6 +261,7 @@ export class AscHttpClient {
           redirect: "manual",
           signal: controller.signal,
         });
+        this.recordUpstreamRateLimit(res.headers.get("x-rate-limit"));
 
         if (res.status >= 300 && res.status < 400) {
           throw new RedirectBlockedError(res.status, args.method, args.path);
@@ -286,8 +353,9 @@ export class AscHttpClient {
   }
 
   /**
-   * Uploads a binary chunk to an Apple presigned storage URL (never attaches ASC Bearer JWT,
-   * rejects non-HTTPS and redirects, enforces ASC_READ_ONLY, never retries).
+   * Uploads a fixed byte-range chunk to an Apple presigned storage URL (never attaches ASC Bearer JWT,
+   * rejects non-HTTPS and redirects, enforces ASC_READ_ONLY, and retries transient 429/5xx/network errors
+   * on the idempotent pre-commit byte slice up to maxChunkPutRetries while failing immediately on 3xx/4xx).
    */
   async putPresignedChunk(
     signedUrl: string,
@@ -311,23 +379,29 @@ export class AscHttpClient {
       }
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await this.fetchImpl(signedUrl, {
-        method: "PUT",
-        headers: safeHeaders,
-        body: new Uint8Array(chunk),
-        redirect: "manual",
-        signal: controller.signal,
-      });
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= this.maxChunkPutRetries; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const bodyView = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        const res = await this.fetchImpl(signedUrl, {
+          method: "PUT",
+          headers: safeHeaders,
+          body: bodyView,
+          redirect: "manual",
+          signal: controller.signal,
+        });
 
-      if (res.status >= 300 && res.status < 400) {
-        throw new RedirectBlockedError(res.status, "PUT", parsed.pathname);
-      }
-      if (!res.ok) {
+        if (res.status >= 300 && res.status < 400) {
+          throw new RedirectBlockedError(res.status, "PUT", parsed.pathname);
+        }
+        if (res.ok) {
+          return;
+        }
+
         const text = await res.text().catch(() => "");
-        throw new AscApiError(
+        const chunkErr = new AscApiError(
           res.status,
           "UPLOAD_CHUNK_FAILED",
           `Presigned chunk PUT failed (HTTP ${res.status}): ${redactString(text.slice(0, 300))}`,
@@ -338,10 +412,46 @@ export class AscHttpClient {
               "Verify file size and upload operation expiration; re-reserve the asset if the presigned URL expired.",
           },
         );
+
+        const isTransientStatus = res.status === 429 || res.status >= 500;
+        if (isTransientStatus && attempt < this.maxChunkPutRetries) {
+          const retryAfter = Number.parseInt(res.headers.get("retry-after") ?? "0", 10);
+          const delayMs =
+            res.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0
+              ? Math.min(retryAfter, 60) * 1000
+              : INITIAL_RETRY_DELAY_MS * 2 ** (attempt - 1);
+          await this.sleepImpl(delayMs);
+          lastError = chunkErr;
+          continue;
+        }
+        throw chunkErr;
+      } catch (err) {
+        lastError = err;
+        if (err instanceof AscApiError) {
+          throw err;
+        }
+        if (attempt < this.maxChunkPutRetries) {
+          await this.sleepImpl(INITIAL_RETRY_DELAY_MS * 2 ** (attempt - 1));
+          continue;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new AscApiError(
+          0,
+          "UPLOAD_CHUNK_NETWORK_ERROR",
+          `Network error during presigned chunk PUT (${parsed.pathname}): ${msg}`,
+          {
+            method: "PUT",
+            path: parsed.pathname,
+            remediation:
+              "Check network connectivity and retry the upload before reservation expiry.",
+          },
+        );
+      } finally {
+        clearTimeout(timer);
       }
-    } finally {
-      clearTimeout(timer);
     }
+
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
   /**
@@ -373,6 +483,7 @@ export class AscHttpClient {
           redirect: "manual",
           signal: controller.signal,
         });
+        this.recordUpstreamRateLimit(res.headers.get("x-rate-limit"));
 
         if (res.status >= 300 && res.status < 400) {
           throw new RedirectBlockedError(res.status, "GET", path);

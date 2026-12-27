@@ -259,7 +259,7 @@ Copy [`.asc-policy.example.json`](.asc-policy.example.json) to `.asc-policy.json
 
 ## Security & Trust Architecture
 
-Full threat model and disclosure policy: [SECURITY.md](SECURITY.md).
+Full threat model and disclosure policy: [SECURITY.md](SECURITY.md). Strict quantitative SLOs, 7-layer testing protocol, and OpenSSF Gold reliability gates: [docs/ACCEPTANCE_AND_RELIABILITY.md](docs/ACCEPTANCE_AND_RELIABILITY.md).
 
 - **Local-Only ES256 Signing:** `jose` WebCrypto locally; 15-min token TTL, 12-min proactive refresh; `.p8` key never leaves your host.
 - **Dual-Layer Read-Only Mode (`ASC_READ_ONLY=1`):** Omits all 37 write tools at registration **and** throws `403 READ_ONLY_MODE` in `AscHttpClient` before JWT signing or network I/O.
@@ -313,14 +313,17 @@ git clone https://github.com/gaurav-kr-pandey/appstore-connect-mcp.git
 cd appstore-connect-mcp
 npm install
 
-# Full verification gate (Biome lint, TypeScript strict, OpenAPI index, server.json, PII/git hygiene, build, Vitest + STDIO E2E)
+# Full verification gate (Biome lint, TypeScript strict, OpenAPI index, server.json, PII/git hygiene, build, OpenSSF Gold 90/80 coverage, 50x SRE soak + 500 MiB memory gate, clean-room .tgz pack gate)
 npm run verify
 
 # Automated Official MCP Inspector CLI conformance suite (tools, resources, prompts, offline linter)
 npm run test:inspector
 
-# Coverage report
-npm run test:coverage
+# Standalone SRE 50x zero-flake soak, p95/p99 latency & 500 MiB streaming memory benchmark
+npm run test:reliability
+
+# Standalone clean-room production tarball (.tgz) smoke test
+npm run test:pack
 
 # Launch interactive Official MCP Inspector UI
 npx @modelcontextprotocol/inspector node dist/index.js

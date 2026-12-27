@@ -48,8 +48,17 @@ jobs:
       - name: Build package
         run: npm run build
 
-      - name: Run unit & protocol tests
-        run: npm test
+      - name: Run unit & protocol tests with OpenSSF Gold coverage gate (>=90% stmts, >=80% branches)
+        run: npm run test:coverage
 
-      - name: Dependency audit (high/critical)
-        run: npm audit --audit-level=high
+      - name: Run SRE 50x zero-flake soak, tail-latency & 500 MB streaming memory gate
+        run: npm run test:reliability
+
+      - name: Run clean-room production tarball (.tgz) smoke gate
+        run: npm run test:pack
+
+      - name: Run Official MCP Inspector CLI conformance gate
+        run: npm run test:inspector
+
+      - name: Production dependency vulnerability audit (OpenSSF Gold)
+        run: npm audit --omit=dev --audit-level=moderate

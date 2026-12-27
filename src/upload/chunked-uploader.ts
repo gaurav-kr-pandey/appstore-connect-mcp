@@ -29,6 +29,9 @@ export async function executeUploadOperations(args: {
 
   const label = args.label ?? "asset";
   const openFn = args.openImpl ?? open;
+  const maxChunkBytes = uploadOperations.reduce((max, op) => Math.max(max, op?.length ?? 0), 0);
+  // Reuse a single scratch buffer across sequential chunk reads to avoid O(fileSize) GC churn on multi-GB archives.
+  const scratchBuf = Buffer.allocUnsafe(Math.max(1, maxChunkBytes));
   const handle = await openFn(filePath, "r");
   let totalBytes = 0;
 
@@ -41,7 +44,7 @@ export async function executeUploadOperations(args: {
           `Unsupported Apple uploadOperation HTTP method '${op.method}' (expected PUT).`,
         );
       }
-      const chunkBuf = Buffer.alloc(op.length);
+      const chunkBuf = scratchBuf.subarray(0, op.length);
       let bytesReadTotal = 0;
       while (bytesReadTotal < op.length) {
         const { bytesRead } = await handle.read(
@@ -100,11 +103,13 @@ export async function pollAssetDeliveryState(args: {
   intervalSeconds?: number;
   progress?: ProgressReporter;
   label?: string;
+  sleepImpl?: (ms: number) => Promise<void>;
 }): Promise<DeliveryPollResult> {
   const timeoutMs = (args.timeoutSeconds ?? 180) * 1000;
   const intervalMs = (args.intervalSeconds ?? 3) * 1000;
   const deadline = Date.now() + timeoutMs;
   const label = args.label ?? args.getPath;
+  const sleepFn = args.sleepImpl ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   let polls = 0;
 
   while (true) {
@@ -147,6 +152,6 @@ export async function pollAssetDeliveryState(args: {
       );
     }
 
-    await new Promise((r) => setTimeout(r, intervalMs));
+    await sleepFn(intervalMs);
   }
 }

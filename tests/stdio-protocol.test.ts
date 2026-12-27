@@ -300,6 +300,7 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
       res.end(JSON.stringify({ data: [{ type: "apps", id: "1234567890" }] }));
     });
 
+    const promptEndings = ["file: ", "]: ", "page): ", "skip): ", "[Y/n]: "];
     const runBin = (args: string[], envExtra: Record<string, string>, stdinAnswers?: string[]) =>
       new Promise<{ code: number | null; out: string; err: string }>((res, rej) => {
         const child = spawn(process.execPath, [DIST_ENTRY, ...args], {
@@ -311,7 +312,9 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
         let idx = 0;
         child.stdout.on("data", (d) => {
           out += d.toString();
-          if (stdinAnswers && idx < stdinAnswers.length && /:\s*$/.test(out)) {
+          while (stdinAnswers && idx < stdinAnswers.length) {
+            const expectedSuffix = promptEndings[idx];
+            if (!expectedSuffix || !out.endsWith(expectedSuffix)) break;
             child.stdin.write(stdinAnswers[idx++]);
           }
         });

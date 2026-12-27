@@ -22,6 +22,7 @@ Signed-off-by: Your Name <your-github-handle@users.noreply.github.com>
 4. **Zero Private Data in Code, Commits, or Fixtures:** Never include personal emails, phone numbers, real App IDs/Team IDs, or `.p8` keys. Use synthetic test values (`1234567890`, `com.example.app`, `test@example.com`). Always run `npm run check:pii` before opening a PR.
 5. **100% Official Apple API Only:** Do not add undocumented Apple web portal endpoints or browser scraping to this package.
 6. **Pin Tool Catalog Snapshots:** If adding or modifying tools, update the catalog snapshot in `tests/tools-and-openapi.test.ts` and STDIO protocol assertions in `tests/stdio-protocol.test.ts`.
+7. **Quantitative Reliability & OpenSSF Gold Coverage:** Every pull request must satisfy all Class A invariants and Class B SLOs defined in [docs/ACCEPTANCE_AND_RELIABILITY.md](docs/ACCEPTANCE_AND_RELIABILITY.md), including **>= 90% statement coverage** and **>= 80% branch coverage** enforced in `vitest.config.ts`, `0.00%` flake rate across 50 soak iterations (`npm run test:reliability`), clean-room tarball verification (`npm run test:pack`), and Official MCP Inspector CLI conformance (`npm run test:inspector`).
 
 ## Local Development & Verification
 

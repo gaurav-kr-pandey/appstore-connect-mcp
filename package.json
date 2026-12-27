@@ -59,12 +59,14 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:reliability": "node scripts/test-reliability-soak.mjs",
+    "test:pack": "node scripts/test-cleanroom-pack.mjs",
     "test:inspector": "node scripts/test-mcp-inspector.mjs",
     "update:openapi": "tsx scripts/update-openapi.ts",
     "check:openapi": "tsx scripts/generate-openapi-index.ts --check",
     "check:pii": "node scripts/check-public-hygiene.mjs",
     "check:server-json": "node scripts/check-server-json.mjs",
-    "verify": "npm run lint && npm run typecheck && npm run check:openapi && npm run check:server-json && npm run check:pii && npm run build && npm test",
+    "verify": "npm run lint && npm run typecheck && npm run check:openapi && npm run check:server-json && npm run check:pii && npm run build && npm run test:coverage && npm run test:reliability && npm run test:pack",
     "prepublishOnly": "npm run verify"
   },
   "dependencies": {
