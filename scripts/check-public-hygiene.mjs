@@ -93,7 +93,11 @@ function walk(dir, acc = []) {
 const files = walk(ROOT);
 const findings = [];
 
-// 1. Scan all repository text files
+const REQUIRED_COPYRIGHT =
+  "Copyright 2026 Gaurav Pandey (https://github.com/gaurav-kr-pandey/appstore-connect-mcp)";
+const REQUIRED_SPDX = "SPDX-License-Identifier: Apache-2.0";
+
+// 1. Scan all repository text files + enforce per-file Copyright/SPDX headers on src/**/*.ts
 for (const { full, rel } of files) {
   if (rel === "scripts/check-public-hygiene.mjs") continue;
   const content = readFileSync(full, "utf8");
@@ -101,6 +105,16 @@ for (const { full, rel } of files) {
     const hit = rule.match ? rule.match(content) : rule.regex.test(content);
     if (hit) {
       findings.push(`${rel}: matched forbidden pattern [${rule.name}]`);
+    }
+  }
+
+  const normalizedRel = rel.replace(/\\/g, "/");
+  if (normalizedRel.startsWith("src/") && normalizedRel.endsWith(".ts")) {
+    const headerSlice = content.slice(0, 320);
+    if (!headerSlice.includes(REQUIRED_COPYRIGHT) || !headerSlice.includes(REQUIRED_SPDX)) {
+      findings.push(
+        `${rel}: missing mandatory Copyright & SPDX-License-Identifier: Apache-2.0 header`,
+      );
     }
   }
 }

@@ -1,3 +1,6 @@
+// Copyright 2026 Gaurav Pandey (https://github.com/gaurav-kr-pandey/appstore-connect-mcp)
+// SPDX-License-Identifier: Apache-2.0
+
 import { DEFAULT_POLICY_CONFIG, type PolicyConfig } from "./config.js";
 
 export type LintSeverity = "error" | "warning";

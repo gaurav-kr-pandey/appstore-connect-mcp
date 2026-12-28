@@ -1,3 +1,6 @@
+// Copyright 2026 Gaurav Pandey (https://github.com/gaurav-kr-pandey/appstore-connect-mcp)
+// SPDX-License-Identifier: Apache-2.0
+
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ProgressReporter, RegisteredToolSpec, ToolContext } from "./types.js";
 import { errorResult } from "./types.js";

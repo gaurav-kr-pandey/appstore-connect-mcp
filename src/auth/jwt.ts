@@ -1,3 +1,6 @@
+// Copyright 2026 Gaurav Pandey (https://github.com/gaurav-kr-pandey/appstore-connect-mcp)
+// SPDX-License-Identifier: Apache-2.0
+
 import { type CryptoKey, importPKCS8, type KeyObject, SignJWT } from "jose";
 import type { AscCredentials } from "../config.js";
 

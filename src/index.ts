@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// Copyright 2026 Gaurav Pandey (https://github.com/gaurav-kr-pandey/appstore-connect-mcp)
+// SPDX-License-Identifier: Apache-2.0
+
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { runAuditLogCli } from "./cli/audit-log.js";
 import { runDoctorCli } from "./cli/doctor.js";

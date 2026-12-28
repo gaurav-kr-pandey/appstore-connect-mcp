@@ -1,3 +1,6 @@
+// Copyright 2026 Gaurav Pandey (https://github.com/gaurav-kr-pandey/appstore-connect-mcp)
+// SPDX-License-Identifier: Apache-2.0
+
 import { open } from "node:fs/promises";
 import type { AscHttpClient, JsonApiDocument, JsonApiResource } from "../client/http.js";
 import type { ProgressReporter } from "../tools/types.js";

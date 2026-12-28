@@ -7,7 +7,15 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -87,6 +95,14 @@ try {
 
   const packedBin = join(pkgRoot, "dist/index.js");
   assert.ok(existsSync(packedBin), "Extracted dist/index.js missing");
+  for (const fp of filePaths.filter((p) => p.startsWith("dist/") && p.endsWith(".js"))) {
+    const jsHeader = readFileSync(join(pkgRoot, fp), "utf8").slice(0, 320);
+    assert.ok(
+      jsHeader.includes("Copyright 2026 Gaurav Pandey") &&
+        jsHeader.includes("SPDX-License-Identifier: Apache-2.0"),
+      `Compiled file ${fp} in tarball is missing Copyright/SPDX attribution header`,
+    );
+  }
 
   // 3. Execute CLI commands against the isolated extracted tarball
   const verOut = execFileSync(process.execPath, [packedBin, "--version"], {

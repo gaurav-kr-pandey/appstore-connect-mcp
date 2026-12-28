@@ -4,6 +4,7 @@
 [![CodeQL](https://github.com/gaurav-kr-pandey/appstore-connect-mcp/actions/workflows/codeql.yml/badge.svg)](https://github.com/gaurav-kr-pandey/appstore-connect-mcp/actions/workflows/codeql.yml)
 [![npm version](https://img.shields.io/npm/v/%40gaurav-kr-pandey%2Fappstore-connect-mcp.svg)](https://www.npmjs.com/package/@gaurav-kr-pandey/appstore-connect-mcp)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.gaurav--kr--pandey%2Fappstore--connect--mcp-purple.svg)](https://registry.modelcontextprotocol.io/?q=io.github.gaurav-kr-pandey%2Fappstore-connect-mcp)
+[![Glama Score](https://glama.ai/mcp/servers/gaurav-kr-pandey/appstore-connect-mcp/badges/score.svg)](https://glama.ai/mcp/servers/gaurav-kr-pandey/appstore-connect-mcp)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Node >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg)](package.json)
 [![Apple ASC OpenAPI v4.6.1](https://img.shields.io/badge/Apple%20ASC%20OpenAPI-v4.6.1%20(1%2C342%20ops)-black.svg)](src/openapi/schema-index.json)
@@ -331,6 +332,8 @@ npx @modelcontextprotocol/inspector node dist/index.js
 # Refresh Apple's official OpenAPI spec index when Apple ships a new API release
 npm run update:openapi
 ```
+
+> **Inspect Online on Glama:** You can also browse all 72 tool schemas, view the live server quality score, and test the server online via [Glama MCP Directory & Inspector](https://glama.ai/mcp/servers/gaurav-kr-pandey/appstore-connect-mcp).
 
 ---
 
