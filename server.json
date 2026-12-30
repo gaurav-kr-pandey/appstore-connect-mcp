@@ -3,7 +3,7 @@
   "name": "io.github.gaurav-kr-pandey/appstore-connect-mcp",
   "title": "App Store Connect MCP Server",
   "description": "Security-hardened, policy-aware App Store Connect MCP server (72 tools + 1,342-op OpenAPI v4.6.1)",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "repository": {
     "url": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "@gaurav-kr-pandey/appstore-connect-mcp",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "transport": {
         "type": "stdio"
       },

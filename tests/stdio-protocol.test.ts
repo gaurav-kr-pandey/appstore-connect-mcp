@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +12,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_ENTRY = resolve(ROOT, "dist/index.js");
+const PKG_VERSION = (
+  JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8")) as { version: string }
+).version;
 // These cases spawn one or more Node processes; leave headroom when CI is busy.
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -335,7 +338,7 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
 
       const ver = await runBin(["--version"], {});
       expect(ver.code).toBe(0);
-      expect(ver.out.trim()).toBe("appstore-connect-mcp 1.0.0");
+      expect(ver.out.trim()).toBe(`appstore-connect-mcp ${PKG_VERSION}`);
 
       const help = await runBin(["--help"], {});
       expect(help.code).toBe(0);

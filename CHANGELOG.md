@@ -4,6 +4,8 @@ All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented i
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-31
+
 ### Added
 
 - **3 New Read-Only Diagnostic & Inventory Tools (72 total tools: 35 read-only + 37 write; 39 default <= 40 budget):**
@@ -12,7 +14,8 @@ All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented i
   - `asc_list_subscriptions` (`iap` toolset): Lists auto-renewable Subscription Groups, individual Subscriptions, `MISSING_METADATA` readiness counts, and Apple API 4.4.1 `subscriptionVersionIds`.
 - **CLI Audit-Log Viewer & Graceful Shutdown:** Added `appstore-connect-mcp audit-log [--limit N] [--json]` (`src/cli/audit-log.ts`) for inspecting local redacted write history and clean `SIGINT`/`SIGTERM` MCP server shutdown.
 - **Agent Skill, Ecosystem Discovery & Official MCP Inspector Suite:** Added installable [`skills/appstore-connect/SKILL.md`](skills/appstore-connect/SKILL.md), [`llms.txt`](llms.txt), [`glama.json`](glama.json), [`smithery.yaml`](smithery.yaml), [`.asc-policy.example.json`](.asc-policy.example.json), and `npm run test:inspector` (`scripts/test-mcp-inspector.mjs`) validating tools, resources, prompts, and policy linting via `@modelcontextprotocol/inspector --cli`.
-- **OpenSSF Gold Coverage, SRE Soak/Memory Gates & Acceptance Specification:** Published [`docs/ACCEPTANCE_AND_RELIABILITY.md`](docs/ACCEPTANCE_AND_RELIABILITY.md) and enforced hard OpenSSF Gold V8 coverage thresholds (`>= 90%` statements, `>= 90%` lines, `>= 85%` functions, `>= 80%` branches — achieving `95.44%` statements / `80.40%` branches), 50-iteration zero-flake soak + tail-latency + `500 MiB` streaming memory/chunk-retry benchmark (`npm run test:reliability`, `peakRSS = 123.2 MB`), clean-room `.tgz` smoke test (`npm run test:pack`), proactive Apple `X-Rate-Limit` low-quota pacing, and idempotent per-chunk presigned `PUT` transient retries across Node 20, 22, and 24 CI.
+- **OpenSSF Gold Coverage, SRE Soak/Memory Gates & Acceptance Specification:** Published [`docs/ACCEPTANCE_AND_RELIABILITY.md`](docs/ACCEPTANCE_AND_RELIABILITY.md) and enforced hard OpenSSF Gold V8 coverage thresholds (`>= 90%` statements, `>= 90%` lines, `>= 85%` functions, `>= 80%` branches — achieving `95.45%` statements / `80.36%` branches), 50-iteration zero-flake soak + tail-latency + `500 MiB` streaming memory/chunk-retry benchmark (`npm run test:reliability`, `peakRSS ~124 MB`), clean-room `.tgz` smoke test (`npm run test:pack`), proactive Apple `X-Rate-Limit` low-quota pacing, and idempotent per-chunk presigned `PUT` transient retries across Node 20, 22, and 24 CI.
+- **Source & Compiled Artifact Attribution (`Apache-2.0` SPDX):** Stamped all `src/**/*.ts` and compiled `dist/**/*.js` files with `Copyright 2026 Gaurav Pandey` and `SPDX-License-Identifier: Apache-2.0` headers, enforced automatically by `npm run check:pii` and `npm run test:pack`.
 
 ### Improved & Fixed
 

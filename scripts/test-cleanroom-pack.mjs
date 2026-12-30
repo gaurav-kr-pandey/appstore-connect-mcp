@@ -21,6 +21,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const PKG_VERSION = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8")).version;
 const cleanTmp = mkdtempSync(join(tmpdir(), "asc-cleanroom-pack-"));
 
 const { Client } = await import(
@@ -109,7 +110,7 @@ try {
     cwd: cleanTmp,
     encoding: "utf8",
   }).trim();
-  assert.equal(verOut, "appstore-connect-mcp 1.0.0");
+  assert.equal(verOut, `appstore-connect-mcp ${PKG_VERSION}`);
 
   const helpOut = execFileSync(process.execPath, [packedBin, "--help"], {
     cwd: cleanTmp,
