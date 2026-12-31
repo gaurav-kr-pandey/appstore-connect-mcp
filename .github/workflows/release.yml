@@ -25,7 +25,6 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          registry-url: https://registry.npmjs.org
 
       - name: Verify tag and npm CLI
         shell: bash
@@ -48,4 +47,4 @@ jobs:
         run: npm run verify
 
       - name: Publish to npm with GitHub OIDC
-        run: npm publish --access public
+        run: npm publish --registry=https://registry.npmjs.org --access public --provenance --ignore-scripts

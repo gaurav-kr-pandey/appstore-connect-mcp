@@ -9,7 +9,7 @@
   "homepage": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp.git"
+    "url": "git+https://github.com/gaurav-kr-pandey/appstore-connect-mcp.git"
   },
   "bugs": {
     "url": "https://github.com/gaurav-kr-pandey/appstore-connect-mcp/issues"
@@ -29,7 +29,10 @@
     "openapi"
   ],
   "bin": {
-    "appstore-connect-mcp": "./dist/index.js"
+    "appstore-connect-mcp": "dist/index.js"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "main": "./dist/index.js",
   "files": [
