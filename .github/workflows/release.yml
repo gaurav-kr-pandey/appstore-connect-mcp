@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,6 +12,7 @@ permissions:
 jobs:
   publish:
     name: Verify and publish to npm (Trusted Publishing)
+    if: github.event_name == 'push'
     permissions:
       contents: read
       id-token: write
@@ -47,4 +49,50 @@ jobs:
         run: npm run verify
 
       - name: Publish to npm with GitHub OIDC
-        run: npm publish --registry=https://registry.npmjs.org --access public --provenance --ignore-scripts --loglevel verbose
+        run: npm publish --registry=https://registry.npmjs.org --access public --provenance --ignore-scripts
+
+  publish-mcp-registry:
+    name: Publish to Official MCP Registry (GitHub OIDC)
+    needs: publish
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.publish.result == 'success')
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.67
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Download and verify mcp-publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "${archive}" "${base_url}/${archive}"
+          curl --fail --location --silent --show-error --output "${archive}.sigstore.json" "${base_url}/${archive}.sigstore.json"
+          cosign verify-blob \
+            --certificate-identity-regexp "https://github.com/modelcontextprotocol/registry/.github/workflows/.+" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --bundle "${archive}.sigstore.json" \
+            "${archive}"
+          tar -xzf "${archive}" mcp-publisher
+          chmod +x ./mcp-publisher
+
+      - name: Wait for npm package propagation
+        run: ./mcp-publisher wait-for-npm
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate
+
+      - name: Authenticate via GitHub OIDC and publish to Official MCP Registry
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
