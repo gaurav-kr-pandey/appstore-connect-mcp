@@ -6,16 +6,35 @@
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.gaurav--kr--pandey%2Fappstore--connect--mcp-purple.svg)](https://registry.modelcontextprotocol.io/?q=io.github.gaurav-kr-pandey%2Fappstore-connect-mcp)
 [![Glama Score](https://glama.ai/mcp/servers/gaurav-kr-pandey/appstore-connect-mcp/badges/score.svg)](https://glama.ai/mcp/servers/gaurav-kr-pandey/appstore-connect-mcp)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Coverage (OpenSSF Gold)](https://img.shields.io/badge/coverage-95.4%25%20stmts%20%7C%2080.4%25%20branches-brightgreen.svg)](docs/ACCEPTANCE_AND_RELIABILITY.md)
 [![Node >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg)](package.json)
 [![Apple ASC OpenAPI v4.6.1](https://img.shields.io/badge/Apple%20ASC%20OpenAPI-v4.6.1%20(1%2C342%20ops)-black.svg)](src/openapi/schema-index.json)
 [![Zero Telemetry](https://img.shields.io/badge/telemetry-none-success.svg)](SECURITY.md)
 
 [![Install in Cursor](https://img.shields.io/badge/Cursor-Install%20MCP%20Server-000000?logo=cursor&logoColor=white)](https://cursor.com/en/install-mcp?name=appstore-connect&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBnYXVyYXYta3ItcGFuZGV5L2FwcHN0b3JlLWNvbm5lY3QtbWNwIl0sImVudiI6eyJBU0NfSVNTVUVSX0lEIjoiIiwiQVNDX0tFWV9JRCI6IiIsIkFTQ19QUklWQVRFX0tFWV9QQVRIIjoiIiwiQVNDX1JFQURfT05MWSI6IjEifX0%3D)
-[![Install in VS Code](https://img.shields.io/badge/VS%20Code-Install%20MCP%20Server-0098FF?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=appstore-connect&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40gaurav-kr-pandey%2Fappstore-connect-mcp%22%5D%2C%22env%22%3A%7B%22ASC_ISSUER_ID%22%3A%22%24%7Binput%3AascIssuerId%7D%22%2C%22ASC_KEY_ID%22%3A%22%24%7Binput%3AascKeyId%7D%22%2C%22ASC_PRIVATE_KEY_PATH%22%3A%22%24%7Binput%3AascPrivateKeyPath%7D%22%2C%22ASC_READ_ONLY%22%3A%221%22%7D%7D)
+[![Install in VS Code](https://img.shields.io/badge/VS%20Code-Install%20MCP%20Server-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=appstore-connect&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40gaurav-kr-pandey%2Fappstore-connect-mcp%22%5D%2C%22env%22%3A%7B%22ASC_ISSUER_ID%22%3A%22%24%7Binput%3AascIssuerId%7D%22%2C%22ASC_KEY_ID%22%3A%22%24%7Binput%3AascKeyId%7D%22%2C%22ASC_PRIVATE_KEY_PATH%22%3A%22%24%7Binput%3AascPrivateKeyPath%7D%22%2C%22ASC_READ_ONLY%22%3A%221%22%7D%7D)
 
 **A security-hardened, policy-aware, zero-telemetry Model Context Protocol (MCP) server for Apple's official App Store Connect API (v1–v4.6.1).**
 
 Built for iOS, macOS, iPadOS, tvOS, and visionOS engineering teams who want AI assistants (**Antigravity, Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, OpenAI Codex**) to audit releases, catch App Review rejections **before** submission, inspect signing/diagnostic health, sync multi-locale ASO copy, upload builds/screenshots/previews, manage IAPs/subscriptions/TestFlight/pricing, and reach all **1,342 official Apple REST endpoints** — without risking accidental launches, leaked `.p8` keys, phone-home telemetry, or indirect prompt-injection attacks.
+
+![App Store Connect MCP Server Demo](https://raw.githubusercontent.com/gaurav-kr-pandey/appstore-connect-mcp/main/docs/demo.svg)
+
+---
+
+## Try in 10 Seconds (Zero Apple Keys Required)
+
+Not ready to connect your Apple `.p8` API key yet? You can test the server locally right now with **zero credentials** — offline Apple Review linting (`asc_lint_metadata`), Apple OpenAPI `v4.6.1` endpoint search (`asc_api_search` / `asc_api_describe` across 1,342 operations), and MCP Resources work completely offline:
+
+```bash
+# Inspect tools, policy linter, and OpenAPI v4.6.1 index locally with zero credentials
+npx -y @modelcontextprotocol/inspector --cli \
+  npx -y @gaurav-kr-pandey/appstore-connect-mcp \
+  --method tools/call --tool-name asc_lint_metadata \
+  --tool-arg 'locales=[{"locale":"en-US","name":"Mac Focus Pro","subtitle":"Free No Subscription Timer","keywords":"mac, focus, free"}]'
+```
+
+When you are ready to connect your App Store Connect account, start with **`ASC_READ_ONLY=1`** (hides all 37 write tools **and** refuses every non-`GET` HTTP request before JWT signing).
 
 ---
 

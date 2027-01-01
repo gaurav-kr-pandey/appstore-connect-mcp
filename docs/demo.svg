@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="500" viewBox="0 0 920 500" role="img" aria-label="App Store Connect MCP Server terminal demo showing offline Apple Review policy linting and read-only store health audit">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117" />
+      <stop offset="100%" stop-color="#131923" />
+    </linearGradient>
+    <linearGradient id="header" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1f2733" />
+      <stop offset="100%" stop-color="#161c26" />
+    </linearGradient>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #c9d1d9; }
+      .badge { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; }
+      .dim { fill: #8b949e; }
+      .cmd { fill: #e6edf3; font-weight: 600; }
+      .cyan { fill: #58a6ff; }
+      .green { fill: #3fb950; }
+      .red { fill: #f85149; }
+      .yellow { fill: #d29922; }
+      .purple { fill: #bc8cff; }
+      .white { fill: #e6edf3; }
+    </style>
+  </defs>
+
+  <!-- Window Frame -->
+  <rect x="0" y="0" width="920" height="500" rx="12" fill="url(#bg)" stroke="#30363d" stroke-width="1.5" />
+  <path d="M12 0 H908 A12 12 0 0 1 920 12 V40 H0 V12 A12 12 0 0 1 12 0 Z" fill="url(#header)" />
+  <line x1="0" y1="40" x2="920" y2="40" stroke="#30363d" stroke-width="1" />
+
+  <!-- macOS Traffic Lights -->
+  <circle cx="22" cy="20" r="6" fill="#ff5f56" />
+  <circle cx="42" cy="20" r="6" fill="#ffbd2e" />
+  <circle cx="62" cy="20" r="6" fill="#27c93f" />
+
+  <!-- Window Title & Trust Badges -->
+  <text x="92" y="24" class="title">@gaurav-kr-pandey/appstore-connect-mcp — Policy-Aware, Read-Only-First MCP Demo</text>
+  <rect x="650" y="10" width="118" height="20" rx="10" fill="#163022" stroke="#2ea043" stroke-width="1" />
+  <text x="709" y="24" text-anchor="middle" class="badge green">ASC_READ_ONLY=1</text>
+  <rect x="778" y="10" width="128" height="20" rx="10" fill="#1c2333" stroke="#58a6ff" stroke-width="1" />
+  <text x="842" y="24" text-anchor="middle" class="badge cyan">0 Telemetry · Glama A</text>
+
+  <!-- Section 1: Zero-Key Offline Policy Linter -->
+  <text x="24" y="68" class="mono purple">STEP 1 — Zero-Key Offline Preflight (No Apple .p8 key required)</text>
+  <text x="24" y="90" class="mono"><tspan class="green">❯</tspan> <tspan class="cmd">asc_lint_metadata</tspan> <tspan class="dim">{ name: "Mac Focus Pro", subtitle: "Free No Subscription Timer", keywords: "mac, focus, free" }</tspan></text>
+
+  <rect x="24" y="102" width="872" height="118" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1" />
+  <text x="40" y="124" class="mono"><tspan class="red">✖ BLOCKED (2 App Review Guideline errors · 1 ASO warning)</tspan> <tspan class="dim">— caught locally in 1.4 ms</tspan></text>
+  <text x="40" y="148" class="mono"><tspan class="red">  [Guideline 5.2.5]</tspan> <tspan class="white">name contains restricted Apple trademark "Mac" → remove or allowlist in .asc-policy.json</tspan></text>
+  <text x="40" y="170" class="mono"><tspan class="red">  [Guideline 2.3.7]</tspan> <tspan class="white">subtitle &amp; keywords contain pricing terms ("Free", "No Subscription") outside Description</tspan></text>
+  <text x="40" y="192" class="mono"><tspan class="yellow">  [ASO Hygiene]    </tspan> <tspan class="white">spaces after commas in keywords waste 2 chars; duplicate token "focus" across name+keywords</tspan></text>
+  <text x="40" y="212" class="mono dim">  → Fix copy before submission; zero Apple API calls made.</text>
+
+  <!-- Section 2: One-Call Read-Only Store Health Audit -->
+  <text x="24" y="252" class="mono purple">STEP 2 — One-Call Full Store Health Audit (ASC_READ_ONLY=1 · 35 read tools · 0 writes possible)</text>
+  <text x="24" y="274" class="mono"><tspan class="green">❯</tspan> <tspan class="cmd">asc_get_app_audit</tspan> <tspan class="dim">{ bundleId: "com.example.focusstudio", platform: "MAC_OS" }</tspan></text>
+
+  <rect x="24" y="286" width="872" height="154" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1" />
+  <text x="40" y="308" class="mono"><tspan class="cyan">App:</tspan> <tspan class="white">Focus Studio (1.4.0 · PREPARE_FOR_SUBMISSION)</tspan>   <tspan class="cyan">OpenAPI:</tspan> <tspan class="white">v4.6.1 (1,342 ops)</tspan>   <tspan class="green">ES256 JWT OK</tspan></text>
+  <text x="40" y="332" class="mono"><tspan class="green">  ✔ Build 42:      </tspan> <tspan class="white">VALID · arm64 + x86_64 · symbols included · export compliance resolved</tspan></text>
+  <text x="40" y="354" class="mono"><tspan class="red">  ✖ Drift Blocker: </tspan> <tspan class="white">buildBundle.minimumOsVersion is 15.4 &gt; policy floor 14.0 (blocks older Macs)</tspan></text>
+  <text x="40" y="376" class="mono"><tspan class="yellow">  ▲ Security Flag: </tspan> <tspan class="white">demoAccountRequired=false, but stale demoAccountPassword is STILL stored [REDACTED]</tspan></text>
+  <text x="40" y="398" class="mono"><tspan class="yellow">  ▲ IAP Readiness: </tspan> <tspan class="white">1 IAP in MISSING_METADATA (missing review screenshot) · 10/10 macOS screenshots COMPLETE</tspan></text>
+  <text x="40" y="424" class="mono"><tspan class="green">  ✔ Next safe action:</tspan> <tspan class="dim">Run asc_update_review_details { clearDemoCredentials: true, dryRun: true } to preview fix</tspan></text>
+
+  <!-- Footer -->
+  <line x1="24" y1="458" x2="896" y2="458" stroke="#21262d" stroke-width="1" />
+  <text x="24" y="480" class="mono dim">72 curated tools (39 default ≤ 40 budget) · 2 Resources · 5 Prompts · Pure JS (3 deps) · Apache-2.0</text>
+  <text x="896" y="480" text-anchor="end" class="mono cyan">npx -y @gaurav-kr-pandey/appstore-connect-mcp</text>
+</svg>
