@@ -3,17 +3,13 @@ startCommand:
   type: stdio
   configSchema:
     type: object
-    required:
-      - ascIssuerId
-      - ascKeyId
-      - ascPrivateKey
     properties:
       ascIssuerId:
         type: string
-        description: App Store Connect API Issuer UUID
+        description: Optional for offline linting/OpenAPI search; required for live Apple API calls (36-char Issuer UUID from Team Keys)
       ascKeyId:
         type: string
-        description: 10-character App Store Connect API Key ID
+        description: 10-character App Store Connect Team API Key ID
       ascPrivateKey:
         type: string
         description: Raw PKCS#8 PEM or Base64-encoded .p8 private key contents
@@ -39,9 +35,9 @@ startCommand:
       command: 'node',
       args: ['dist/index.js'],
       env: {
-        ASC_ISSUER_ID: config.ascIssuerId,
-        ASC_KEY_ID: config.ascKeyId,
-        ASC_PRIVATE_KEY: config.ascPrivateKey,
+        ...(config.ascIssuerId ? { ASC_ISSUER_ID: config.ascIssuerId } : {}),
+        ...(config.ascKeyId ? { ASC_KEY_ID: config.ascKeyId } : {}),
+        ...(config.ascPrivateKey ? { ASC_PRIVATE_KEY: config.ascPrivateKey } : {}),
         ASC_READ_ONLY: config.ascReadOnly === false ? '0' : '1',
         ...(config.ascToolsets ? { ASC_TOOLSETS: config.ascToolsets } : {}),
         ...(config.ascDefaultAppId ? { ASC_DEFAULT_APP_ID: config.ascDefaultAppId } : {}),

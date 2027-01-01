@@ -4,11 +4,19 @@ All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented i
 
 ## [Unreleased]
 
-### Improved
+## [1.0.3] - 2027-01-01
 
-- **Frictionless Setup & `init` Wizard UX:**
-  - Moved the 3-step 60-Second Setup to the top of `README.md`, unified `~/.appstore/AuthKey_XXXXXXXXXX.p8` paths across all clients, added a config-file path table for every client + plain-English Read-Only/Toolsets guide + Quick Troubleshooting table, fixed the `SKILL.md` install snippet for `npx` users (`curl`), and updated `.asc-policy.json` `$schema` to a raw GitHub URL.
-  - Upgraded `appstore-connect-mcp init` to auto-detect downloaded `~/Downloads/AuthKey_*.p8` keys, handle macOS Finder drag-and-drop quoted/escaped paths, and print friendly auth troubleshooting instead of stack traces.
+### Added & Improved
+
+- **Zero-Friction Guided `init` Wizard (`src/cli/init.ts`, `src/cli/setup-helpers.ts`):**
+  - Auto-scans `~/Downloads` & `~/.appstore` (with newest-first numbered picker), offers to open App Store Connect Team Keys directly in your browser (safely skipped over SSH/CI/non-TTY or `--no-browser`), and watches `~/Downloads` live for newly completed `AuthKey_*.p8` downloads while ignoring partial `.crdownload`/`.part`/`.download` files.
+  - Handles all 26 audited setup edge cases with self-explanatory guidance: macOS TCC `EPERM` on `~/Downloads`, dragged folders (`EISDIR` auto-scan), Finder drag-and-drop quoted/escaped paths, iCloud Drive evicted `.icloud` stubs, wrong Apple file types (`.p12`/`.cer`/RSA/empty/HTML), Issuer UUID format validation retries, APNs/Individual-vs-Team-Key `401` checklist, `403` role/Agreements guidance (including Signing Inventory), corporate TLS proxy (`NODE_EXTRA_CA_CERTS`), live HTTP `Date` clock-skew detection, `nvm`/`fnm`/`volta` GUI `npx` PATH advisory, and clean `Ctrl+C` cancellation.
+  - Offers default app pinning (`ASC_DEFAULT_BUNDLE_ID`), Core (39) vs All (72) toolsets choice, safe opt-in AI client auto-configuration (Antigravity, Cursor, Claude Desktop, Windsurf — creates `.bak` backup, preserves all other `mcpServers`, never overwrites malformed JSON, enforces `chmod 600`), and bundled `SKILL.md` installation.
+- **Smart `doctor` Auto-Discovery & CLI Hardening (`src/cli/doctor.ts`, `src/cli/audit-log.ts`, `src/index.ts`):**
+  - `doctor` now auto-discovers local AI client MCP configs when shell env vars aren't set, detects multi-client drift, verifies Apple server clock skew, catches corrupt `.asc-policy.json` / invalid `ASC_TOOLSETS` cleanly, and prints exact `nvm`/`fnm` `npx` paths.
+  - Added Node `>= 20` check, aliased `setup` → `init`, rejected unknown CLI commands with closest-command suggestions instead of hanging in STDIO mode, and isolated `audit-log` from unrelated env typos.
+- **Two-Tier Onboarding Docs & Smithery Zero-Key Inspection:**
+  - Streamlined `README.md` to a 1-command Quickstart, published [`docs/SETUP_AND_TROUBLESHOOTING.md`](docs/SETUP_AND_TROUBLESHOOTING.md) (linked directly from CLI errors, including a copy-paste Team Admin key request template), and made `smithery.yaml` credentials optional for zero-key tool inspection.
 
 ## [1.0.2] - 2027-01-01
 

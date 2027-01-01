@@ -135,12 +135,15 @@ export function translateAscHttpError(
     if (/salesReports|financeReports/i.test(path)) {
       remediation =
         "Downloading Sales/Finance reports requires an API key with the Admin, Finance, or Sales role and a valid ASC_VENDOR_NUMBER.";
+    } else if (/certificates|profiles|bundleIds/i.test(path)) {
+      remediation =
+        "Inspecting Signing Inventory (Bundle IDs, Provisioning Profiles, Certificates) requires an API key with the Admin or Developer role (App Manager/Finance keys cannot read signing assets).";
     } else if (/reviewSubmissions|appPriceSchedules|appStoreVersionReleaseRequests/i.test(path)) {
       remediation =
         "This operation requires an App Store Connect API key with the App Manager or Admin role (Developer-role keys can only upload TestFlight builds).";
     } else {
       remediation =
-        "Your App Store Connect API key lacks permission for this resource. Check its role under Users and Access -> Integrations -> App Store Connect API.";
+        "Your App Store Connect API key lacks permission for this resource (or a pending Apple Developer Program License Agreement requires acceptance under App Store Connect -> Business). Check its role under Users and Access -> Integrations -> App Store Connect API.";
     }
   } else if (status === 409) {
     if (/IS_FAMILY_SHAREABLE/i.test(combined)) {

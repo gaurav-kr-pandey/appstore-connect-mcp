@@ -1476,15 +1476,18 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
     );
     expect(enc.count).toBe(1);
 
-    // Doctor CLI returns exit code 1 cleanly when credentials are absent
+    // Doctor CLI returns exit code 1 cleanly when credentials are absent (isolated from host HOME)
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const prevIssuer = process.env.ASC_ISSUER_ID;
+    const prevHome = process.env.HOME;
     try {
-      const prevIssuer = process.env.ASC_ISSUER_ID;
       delete process.env.ASC_ISSUER_ID;
+      process.env.HOME = "/tmp/asc-mcp-isolated-empty-home-test";
       const exitCode = await runDoctorCli();
-      if (prevIssuer !== undefined) process.env.ASC_ISSUER_ID = prevIssuer;
       expect(exitCode).toBe(1);
     } finally {
+      if (prevIssuer !== undefined) process.env.ASC_ISSUER_ID = prevIssuer;
+      if (prevHome !== undefined) process.env.HOME = prevHome;
       logSpy.mockRestore();
     }
   });

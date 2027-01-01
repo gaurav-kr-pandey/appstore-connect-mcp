@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { existsSync, readFileSync } from "node:fs";
-import { loadConfig } from "../config.js";
+import { expandHome } from "../config.js";
 import type { WriteAuditEntry } from "../security/write-gate.js";
 
 /**
  * Displays recent entries from the local append-only JSONL write audit log
  * (`npx @gaurav-kr-pandey/appstore-connect-mcp audit-log [--limit 25] [--json]`).
+ * Reads ASC_AUDIT_LOG_PATH directly so unrelated env typos (e.g. ASC_TOOLSETS) never block auditing.
  */
 export function runAuditLogCli(argv: string[] = process.argv.slice(3)): number {
-  const config = loadConfig();
+  const auditLogPath = process.env.ASC_AUDIT_LOG_PATH?.trim()
+    ? expandHome(process.env.ASC_AUDIT_LOG_PATH)
+    : expandHome("~/.appstore/asc-mcp-audit.jsonl");
+
   const asJson = argv.includes("--json");
   let limit = 25;
   const limitIdx = argv.indexOf("--limit");
@@ -21,18 +25,30 @@ export function runAuditLogCli(argv: string[] = process.argv.slice(3)): number {
     }
   }
 
-  if (!existsSync(config.auditLogPath)) {
+  if (!existsSync(auditLogPath)) {
     if (asJson) {
       process.stdout.write(
-        `${JSON.stringify({ auditLogPath: config.auditLogPath, totalEntries: 0, entries: [] }, null, 2)}\n`,
+        `${JSON.stringify({ auditLogPath, totalEntries: 0, entries: [] }, null, 2)}\n`,
       );
     } else {
-      console.log(`\nNo write audit log found yet at ${config.auditLogPath}.\n`);
+      console.log(`\nNo write audit log found yet at ${auditLogPath}.\n`);
     }
     return 0;
   }
 
-  const lines = readFileSync(config.auditLogPath, "utf8")
+  let raw: string;
+  try {
+    raw = readFileSync(auditLogPath, "utf8");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`\n[ERROR] Cannot read audit log at ${auditLogPath}: ${msg}`);
+    if (process.platform !== "win32") {
+      console.error(`Fix permissions with: chmod 600 "${auditLogPath}"\n`);
+    }
+    return 1;
+  }
+
+  const lines = raw
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
@@ -52,7 +68,7 @@ export function runAuditLogCli(argv: string[] = process.argv.slice(3)): number {
     process.stdout.write(
       `${JSON.stringify(
         {
-          auditLogPath: config.auditLogPath,
+          auditLogPath,
           totalEntries: entries.length,
           shownEntries: recent.length,
           entries: recent,
@@ -64,7 +80,7 @@ export function runAuditLogCli(argv: string[] = process.argv.slice(3)): number {
     return 0;
   }
 
-  console.log(`\nApp Store Connect MCP — Write Audit Log (${config.auditLogPath})`);
+  console.log(`\nApp Store Connect MCP — Write Audit Log (${auditLogPath})`);
   console.log(`Showing last ${recent.length} of ${entries.length} total entry/entries:\n`);
   for (const e of recent) {
     const tag = e.dryRun ? "DRY_RUN" : e.outcome.toUpperCase();
