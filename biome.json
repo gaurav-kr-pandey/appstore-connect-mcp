@@ -12,7 +12,8 @@
       "!**/coverage",
       "!**/node_modules",
       "!**/spec",
-      "!**/src/openapi/schema-index.json"
+      "!**/src/openapi/schema-index.json",
+      "!**/skills/**/*.md"
     ]
   },
   "formatter": {

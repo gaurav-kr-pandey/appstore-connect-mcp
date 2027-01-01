@@ -1384,7 +1384,10 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
-        if (url.pathname.endsWith("/appEncryptionDeclarations")) {
+        if (
+          url.pathname === "/v1/appEncryptionDeclarations" &&
+          url.searchParams.get("filter[app]") === "1234567890"
+        ) {
           return new Response(
             JSON.stringify({
               data: [

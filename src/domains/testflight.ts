@@ -324,8 +324,8 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
         const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>(
-          `/v1/apps/${appId}/appEncryptionDeclarations`,
-          { limit: 50 },
+          "/v1/appEncryptionDeclarations",
+          { "filter[app]": appId, limit: 50 },
         );
         const declarations = (Array.isArray(doc.data) ? doc.data : []).map((d) => ({
           id: d.id,

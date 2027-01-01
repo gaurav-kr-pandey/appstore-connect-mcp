@@ -100,20 +100,27 @@ flowchart LR
 
 ## 60-Second Quickstart
 
-### 1. Create an App Store Connect API Key
+### 1. Create & Download an App Store Connect API Key (`.p8`)
 
-Generate a Team API Key (`.p8`) in **App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys**, then restrict its file permissions:
+1. Open **[App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys](https://appstoreconnect.apple.com/access/integrations/api)**. _(Account Holders may need to click **Request Access** once.)_
+2. Click the **`+`** button next to **Active** to generate a dedicated local key _(keep any existing CI/CD keys untouched — Apple allows up to 50 active keys)_.
+3. Name it (e.g., `Local MCP Server`), choose a role (**Admin** for full audits including Signing Inventory and Sales/Finance reports, or **App Manager** for builds, TestFlight, ASO, IAPs, pricing, and releases), and click **Generate**.
+4. Copy **Issuer ID** (UUID at the top of the table) and **Key ID** (10-character ID on the new key row), then click **Download API Key** to save `AuthKey_XXXXXXXXXX.p8`.
+   - **One-time download rule:** Apple only allows downloading a `.p8` file **once**. If you have an older key without its `.p8` file on disk, simply generate a new dedicated key instead of revoking your CI key.
+5. Move the key into a private directory and lock down permissions:
 
 ```bash
-chmod 600 ~/path/to/AuthKey_XXXXXXXXXX.p8
+mkdir -p ~/.appstore && chmod 700 ~/.appstore
+mv ~/Downloads/AuthKey_XXXXXXXXXX.p8 ~/.appstore/AuthKey_XXXXXXXXXX.p8
+chmod 600 ~/.appstore/AuthKey_XXXXXXXXXX.p8
 ```
 
-> **Principle of Least Privilege:** Start with `ASC_READ_ONLY=1` for daily audits. Release control, pricing, and App Review submissions require an **App Manager** or **Admin** key; Sales/Finance reports require **Finance**, **Sales**, or **Admin** plus `ASC_VENDOR_NUMBER`.
+> **Principle of Least Privilege:** Start with `ASC_READ_ONLY=1` for daily audits (hides all 37 write tools and blocks non-`GET` requests before JWT signing). Sales/Finance reports additionally require `ASC_VENDOR_NUMBER`.
 
 ### 2. Verify Setup with `init`, `doctor` & `audit-log`
 
 ```bash
-# Guided setup: validates your .p8 key, enforces chmod 600, and prints client JSON
+# Guided setup: copies/validates your .p8 key (~/.appstore, chmod 600) and tests live auth
 npx -y @gaurav-kr-pandey/appstore-connect-mcp init
 
 # Read-only health check: verifies ES256 JWT signing and live Apple API access
@@ -126,7 +133,7 @@ npx -y @gaurav-kr-pandey/appstore-connect-mcp audit-log --limit 25
 ### 3. Add to Your MCP Client
 
 <details open>
-<summary><strong>Antigravity / Cursor / Windsurf / Claude Desktop (<code>mcp.json</code> / <code>claude_desktop_config.json</code>)</strong></summary>
+<summary><strong>Antigravity (<code>~/.gemini/config/mcp_config.json</code>) / Cursor / Windsurf / Claude Desktop (<code>mcp.json</code> / <code>claude_desktop_config.json</code>)</strong></summary>
 
 ```json
 {
@@ -137,7 +144,7 @@ npx -y @gaurav-kr-pandey/appstore-connect-mcp audit-log --limit 25
       "env": {
         "ASC_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
         "ASC_KEY_ID": "XXXXXXXXXX",
-        "ASC_PRIVATE_KEY_PATH": "~/path/to/AuthKey_XXXXXXXXXX.p8",
+        "ASC_PRIVATE_KEY_PATH": "~/.appstore/AuthKey_XXXXXXXXXX.p8",
         "ASC_READ_ONLY": "1",
         "ASC_TOOLSETS": "audit,apps,versions,testflight,reviews,api"
       }
@@ -145,6 +152,8 @@ npx -y @gaurav-kr-pandey/appstore-connect-mcp audit-log --limit 25
   }
 }
 ```
+
+> Set `chmod 600 ~/.gemini/config/mcp_config.json` (or your client config file) and start a new session to load the server. To also install the workflow skill in Antigravity, copy `skills/appstore-connect/SKILL.md` to `~/.gemini/config/skills/appstore-connect/SKILL.md`.
 
 </details>
 

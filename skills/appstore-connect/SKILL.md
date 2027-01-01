@@ -1,5 +1,4 @@
 ---
-
 name: appstore-connect
 description: Audit, lint, localize, upload builds/media, manage TestFlight, In-App Purchases, subscriptions, pricing, App Review submissions, and fail-stop launch cutovers via the @gaurav-kr-pandey/appstore-connect-mcp server. Use whenever a task involves Apple App Store Connect, TestFlight, ASO localization, App Review rejections, or iOS/macOS/tvOS/visionOS release engineering.
 ---

@@ -4,6 +4,11 @@ All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented i
 
 ## [Unreleased]
 
+### Fixed & Improved
+
+- **Live Apple API Fix (`asc_get_encryption_declarations`):** Switched from Apple's removed relationship route `/v1/apps/{appId}/appEncryptionDeclarations` (which returned live `404 PATH_ERROR`) to `/v1/appEncryptionDeclarations?filter[app]={appId}` — verified live against App Store Connect.
+- **Setup & Onboarding Docs (`README.md`, `skills/appstore-connect/SKILL.md`):** Added step-by-step `.p8` Team API Key creation/download instructions (dedicated key guidance, Apple one-time download rule, `~/.appstore` `0600` permissions, Antigravity `mcp_config.json` & skill install) and removed a leading blank line in `SKILL.md` YAML frontmatter.
+
 ## [1.0.1] - 2026-12-31
 
 ### Added
