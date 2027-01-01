@@ -38,6 +38,183 @@ When you are ready to connect your App Store Connect account, start with **`ASC_
 
 ---
 
+## 60-Second Setup (3 Simple Steps)
+
+### Step 1 — Download an Apple App Store Connect API Key (`.p8`)
+
+1. Open **[App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys](https://appstoreconnect.apple.com/access/integrations/api)**. _(Account Holders may need to click **Request Access** once.)_
+2. Click the blue **`+`** button next to **Active** to create a dedicated key for local MCP use _(leave existing CI/CD keys untouched — Apple allows up to 50 active keys)_.
+3. Give it a name (e.g. `Local MCP Server`), choose a role, and click **Generate**:
+   - **Admin** — recommended if you want full read-only audits including **Signing Inventory** (`asc_get_signing_inventory`) and **Sales/Finance** reports.
+   - **App Manager** — sufficient for builds, TestFlight, ASO copy, screenshots, IAPs, pricing, and App Review.
+4. Copy your **Issuer ID** (UUID at the top of the table) and click **Download API Key** to save `AuthKey_XXXXXXXXXX.p8` into `~/Downloads`.
+   - _Apple only lets you download a `.p8` file **once**. If you already have an older CI key whose `.p8` file is no longer on your Mac, simply click **`+`** to generate a fresh key._
+
+### Step 2 — Run the Guided Setup Wizard (`init`)
+
+Run one command in your terminal:
+
+```bash
+npx -y @gaurav-kr-pandey/appstore-connect-mcp init
+```
+
+The wizard automatically:
+
+- Detects `AuthKey_*.p8` in `~/Downloads` _(or lets you drag-and-drop the file from Finder)_
+- Extracts your 10-character **Key ID** from the filename
+- Copies the key securely to `~/.appstore/AuthKey_XXXXXXXXXX.p8` with **`chmod 600`**
+- Tests live ES256 authentication against Apple before finishing
+- Prints the exact JSON / CLI snippet ready to paste into your AI client
+
+<details>
+<summary>Prefer manual key setup instead of <code>init</code>?</summary>
+
+```bash
+mkdir -p ~/.appstore && chmod 700 ~/.appstore
+mv ~/Downloads/AuthKey_XXXXXXXXXX.p8 ~/.appstore/AuthKey_XXXXXXXXXX.p8
+chmod 600 ~/.appstore/AuthKey_XXXXXXXXXX.p8
+```
+
+</details>
+
+### Step 3 — Connect Your AI Client & Restart Your Session
+
+| AI Client          | Config File Location                                                      |
+| ------------------ | ------------------------------------------------------------------------- |
+| **Antigravity**    | `~/.gemini/config/mcp_config.json` _(recommended: `chmod 600`)_           |
+| **Cursor**         | `~/.cursor/mcp.json` _(or click the **Install in Cursor** badge above)_   |
+| **Claude Desktop** | `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) |
+| **Claude Code**    | Run `claude mcp add ...` below                                            |
+| **VS Code**        | `.vscode/mcp.json` _(or click the **Install in VS Code** badge above)_    |
+| **Windsurf**       | `~/.codeium/windsurf/mcp_config.json`                                     |
+| **OpenAI Codex**   | `~/.codex/config.toml`                                                    |
+
+<details open>
+<summary><strong>Antigravity / Cursor / Windsurf / Claude Desktop (JSON)</strong></summary>
+
+```json
+{
+  "mcpServers": {
+    "appstore-connect": {
+      "command": "npx",
+      "args": ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"],
+      "env": {
+        "ASC_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
+        "ASC_KEY_ID": "XXXXXXXXXX",
+        "ASC_PRIVATE_KEY_PATH": "~/.appstore/AuthKey_XXXXXXXXXX.p8",
+        "ASC_READ_ONLY": "1"
+      }
+    }
+  }
+}
+```
+
+</details>
+
+<details>
+<summary><strong>Claude Code CLI</strong></summary>
+
+```bash
+claude mcp add appstore-connect \
+  -e ASC_ISSUER_ID="00000000-0000-0000-0000-000000000000" \
+  -e ASC_KEY_ID="XXXXXXXXXX" \
+  -e ASC_PRIVATE_KEY_PATH="$HOME/.appstore/AuthKey_XXXXXXXXXX.p8" \
+  -e ASC_READ_ONLY="1" \
+  -- npx -y @gaurav-kr-pandey/appstore-connect-mcp
+```
+
+</details>
+
+<details>
+<summary><strong>VS Code / GitHub Copilot (<code>.vscode/mcp.json</code>)</strong></summary>
+
+```json
+{
+  "servers": {
+    "appstore-connect": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"],
+      "env": {
+        "ASC_ISSUER_ID": "${input:ascIssuerId}",
+        "ASC_KEY_ID": "${input:ascKeyId}",
+        "ASC_PRIVATE_KEY_PATH": "~/.appstore/AuthKey_XXXXXXXXXX.p8",
+        "ASC_READ_ONLY": "1"
+      }
+    }
+  }
+}
+```
+
+</details>
+
+<details>
+<summary><strong>OpenAI Codex CLI (<code>~/.codex/config.toml</code>)</strong></summary>
+
+```toml
+[mcp_servers.appstore-connect]
+command = "npx"
+args = ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"]
+
+[mcp_servers.appstore-connect.env]
+ASC_ISSUER_ID = "00000000-0000-0000-0000-000000000000"
+ASC_KEY_ID = "XXXXXXXXXX"
+ASC_PRIVATE_KEY_PATH = "~/.appstore/AuthKey_XXXXXXXXXX.p8"
+ASC_READ_ONLY = "1"
+```
+
+</details>
+
+#### Understanding the 2 Key Settings (Plain English)
+
+- **Read-Only vs. Write Mode (`ASC_READ_ONLY`):**
+  - `"1"` _(recommended to start)_ — Hides all 37 write tools **and** blocks any non-`GET` request inside the HTTP client. Safe for everyday audits.
+  - `"0"` _(or remove the line)_ — Enables guarded writes. Every write still supports `dryRun: true` previews, requires explicit boolean `confirm: true` + `reason`, and logs to `~/.appstore/asc-mcp-audit.jsonl` (view anytime with `npx -y @gaurav-kr-pandey/appstore-connect-mcp audit-log`).
+- **Default Tools vs. All Tools (`ASC_TOOLSETS`):**
+  - By default, the server loads **39 core ship-loop tools** (`audit,apps,versions,testflight,reviews,api`) to keep your AI fast and under a 40-tool context budget.
+  - Need screenshots/previews, IAPs/subscriptions, pricing, or customer reviews/sales? Add `"ASC_TOOLSETS": "all"` to `env` (or pick specific groups like `"audit,media,iap,pricing"`).
+
+#### Verify Your Setup
+
+Start a new chat in your AI client and ask:
+
+> _"Run `asc_doctor` and then run `asc_get_app_audit` on my app."_
+
+_(To run `doctor` directly from your terminal instead, pass your env vars or export them first: `ASC_ISSUER_ID=... ASC_KEY_ID=... ASC_PRIVATE_KEY_PATH=~/.appstore/AuthKey_XXXXXXXXXX.p8 npx -y @gaurav-kr-pandey/appstore-connect-mcp doctor`.)_
+
+### Optional: Install the Agent Workflow Skill (`SKILL.md`)
+
+Installing [`skills/appstore-connect/SKILL.md`](skills/appstore-connect/SKILL.md) teaches Antigravity, Claude Code, and compatible agents to automatically follow the audit → offline lint → `dryRun` → confirmed write workflow:
+
+```bash
+# Antigravity (global) — or swap path to .agents/skills/appstore-connect or .claude/skills/appstore-connect
+mkdir -p ~/.gemini/config/skills/appstore-connect
+curl -fsSL https://raw.githubusercontent.com/gaurav-kr-pandey/appstore-connect-mcp/main/skills/appstore-connect/SKILL.md \
+  -o ~/.gemini/config/skills/appstore-connect/SKILL.md
+```
+
+### Quick Troubleshooting
+
+| Symptom                                            | Likely Cause & 10-Second Fix                                                                                                                                  |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npx ... doctor` says `Missing credentials`        | `doctor` reads env vars from your current shell, not your AI client's JSON file. Ask your AI client to run **`asc_doctor`**, or export `ASC_*` in your shell. |
+| `401 Unauthorized` from Apple                      | Verify `ASC_ISSUER_ID` is the UUID at the top of the Team Keys page (not your Team ID or Vendor Number), and `ASC_KEY_ID` matches the exact `.p8` file.       |
+| Write tools (or IAP / Media tools) are not visible | Write tools are hidden when `ASC_READ_ONLY="1"`; Media, IAP, Pricing, and Growth tools are opt-in — add `"ASC_TOOLSETS": "all"` to `env`.                     |
+| Warning about `.p8` key file permissions           | Run `chmod 600 ~/.appstore/AuthKey_XXXXXXXXXX.p8` so only your user account can read the private key.                                                         |
+
+---
+
+## Try These Prompts Immediately
+
+- _"Run `asc_get_app_audit` on my app and list any Guideline 5.2.5 / 2.3.7, `minimumOsVersion`, IAP, or TestFlight blockers."_
+- _"Check `asc_get_signing_inventory` and `asc_get_build_diagnostics` for any expired profiles (`ITMS-90889`), expiring certs, or hang signatures."_
+- _"Lint my local `locales.json` with `asc_lint_metadata` before syncing anything to App Store Connect."_ _(Works offline without credentials!)_
+- _"Preview a `dryRun` sync of `locales.json` onto my next editable version using `asc_sync_version_localizations`."_
+- _"Prepare a fail-stop `dryRun` launch cutover plan with `asc_execute_launch_cutover` before we flip pricing and release live."_
+- _"Triage our latest 1–3 star customer reviews safely with `asc_list_customer_reviews` and draft calm developer replies."_
+
+---
+
 ## Architecture at a Glance
 
 ```mermaid
@@ -98,145 +275,6 @@ flowchart LR
 
 ---
 
-## 60-Second Quickstart
-
-### 1. Create & Download an App Store Connect API Key (`.p8`)
-
-1. Open **[App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys](https://appstoreconnect.apple.com/access/integrations/api)**. _(Account Holders may need to click **Request Access** once.)_
-2. Click the **`+`** button next to **Active** to generate a dedicated local key _(keep any existing CI/CD keys untouched — Apple allows up to 50 active keys)_.
-3. Name it (e.g., `Local MCP Server`), choose a role (**Admin** for full audits including Signing Inventory and Sales/Finance reports, or **App Manager** for builds, TestFlight, ASO, IAPs, pricing, and releases), and click **Generate**.
-4. Copy **Issuer ID** (UUID at the top of the table) and **Key ID** (10-character ID on the new key row), then click **Download API Key** to save `AuthKey_XXXXXXXXXX.p8`.
-   - **One-time download rule:** Apple only allows downloading a `.p8` file **once**. If you have an older key without its `.p8` file on disk, simply generate a new dedicated key instead of revoking your CI key.
-5. Move the key into a private directory and lock down permissions:
-
-```bash
-mkdir -p ~/.appstore && chmod 700 ~/.appstore
-mv ~/Downloads/AuthKey_XXXXXXXXXX.p8 ~/.appstore/AuthKey_XXXXXXXXXX.p8
-chmod 600 ~/.appstore/AuthKey_XXXXXXXXXX.p8
-```
-
-> **Principle of Least Privilege:** Start with `ASC_READ_ONLY=1` for daily audits (hides all 37 write tools and blocks non-`GET` requests before JWT signing). Sales/Finance reports additionally require `ASC_VENDOR_NUMBER`.
-
-### 2. Verify Setup with `init`, `doctor` & `audit-log`
-
-```bash
-# Guided setup: copies/validates your .p8 key (~/.appstore, chmod 600) and tests live auth
-npx -y @gaurav-kr-pandey/appstore-connect-mcp init
-
-# Read-only health check: verifies ES256 JWT signing and live Apple API access
-npx -y @gaurav-kr-pandey/appstore-connect-mcp doctor
-
-# Inspect recent local redacted write operations (~/.appstore/asc-mcp-audit.jsonl)
-npx -y @gaurav-kr-pandey/appstore-connect-mcp audit-log --limit 25
-```
-
-### 3. Add to Your MCP Client
-
-<details open>
-<summary><strong>Antigravity (<code>~/.gemini/config/mcp_config.json</code>) / Cursor / Windsurf / Claude Desktop (<code>mcp.json</code> / <code>claude_desktop_config.json</code>)</strong></summary>
-
-```json
-{
-  "mcpServers": {
-    "appstore-connect": {
-      "command": "npx",
-      "args": ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"],
-      "env": {
-        "ASC_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
-        "ASC_KEY_ID": "XXXXXXXXXX",
-        "ASC_PRIVATE_KEY_PATH": "~/.appstore/AuthKey_XXXXXXXXXX.p8",
-        "ASC_READ_ONLY": "1",
-        "ASC_TOOLSETS": "audit,apps,versions,testflight,reviews,api"
-      }
-    }
-  }
-}
-```
-
-> Set `chmod 600 ~/.gemini/config/mcp_config.json` (or your client config file) and start a new session to load the server. To also install the workflow skill in Antigravity, copy `skills/appstore-connect/SKILL.md` to `~/.gemini/config/skills/appstore-connect/SKILL.md`.
-
-</details>
-
-<details>
-<summary><strong>Claude Code CLI</strong></summary>
-
-```bash
-claude mcp add appstore-connect \
-  -e ASC_ISSUER_ID="00000000-0000-0000-0000-000000000000" \
-  -e ASC_KEY_ID="XXXXXXXXXX" \
-  -e ASC_PRIVATE_KEY_PATH="$HOME/path/to/AuthKey_XXXXXXXXXX.p8" \
-  -e ASC_READ_ONLY="1" \
-  -- npx -y @gaurav-kr-pandey/appstore-connect-mcp
-```
-
-</details>
-
-<details>
-<summary><strong>VS Code / GitHub Copilot (<code>.vscode/mcp.json</code>)</strong></summary>
-
-```json
-{
-  "servers": {
-    "appstore-connect": {
-      "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"],
-      "env": {
-        "ASC_ISSUER_ID": "${input:ascIssuerId}",
-        "ASC_KEY_ID": "${input:ascKeyId}",
-        "ASC_PRIVATE_KEY_PATH": "~/path/to/AuthKey_XXXXXXXXXX.p8",
-        "ASC_READ_ONLY": "1"
-      }
-    }
-  }
-}
-```
-
-</details>
-
-<details>
-<summary><strong>OpenAI Codex CLI (<code>~/.codex/config.toml</code>)</strong></summary>
-
-```toml
-[mcp_servers.appstore-connect]
-command = "npx"
-args = ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"]
-
-[mcp_servers.appstore-connect.env]
-ASC_ISSUER_ID = "00000000-0000-0000-0000-000000000000"
-ASC_KEY_ID = "XXXXXXXXXX"
-ASC_PRIVATE_KEY_PATH = "~/path/to/AuthKey_XXXXXXXXXX.p8"
-ASC_READ_ONLY = "1"
-```
-
-</details>
-
-> **Enabling write workflows:** Remove `"ASC_READ_ONLY": "1"` (or set `"ASC_READ_ONLY": "0"`). Every write tool supports `dryRun: true` previews, requires strict JSON boolean `confirm: true` + a non-empty `reason` logged to `~/.appstore/asc-mcp-audit.jsonl`, and enforces explicit secondary acknowledgements (`acknowledgeIrreversible`, `acknowledgeReplacesAll`, `acknowledgeWithdrawsReview`) on high-impact mutations.
-
-### 4. Optional: Install the Bundled Agent Skill (`SKILL.md`)
-
-This package ships [`skills/appstore-connect/SKILL.md`](skills/appstore-connect/SKILL.md) and [`llms.txt`](llms.txt) so coding agents automatically follow the audit → offline lint → `dryRun` → confirmed write → fail-stop cutover workflow:
-
-```bash
-# Copy into your project or personal agent skills directory (.agents/skills or .claude/skills)
-mkdir -p .agents/skills/appstore-connect
-cp node_modules/@gaurav-kr-pandey/appstore-connect-mcp/skills/appstore-connect/SKILL.md \
-   .agents/skills/appstore-connect/SKILL.md
-```
-
----
-
-## Try These Prompts Immediately
-
-- _"Run `asc_get_app_audit` on my app and list any Guideline 5.2.5 / 2.3.7, `minimumOsVersion`, IAP, or TestFlight blockers."_
-- _"Check `asc_get_signing_inventory` and `asc_get_build_diagnostics` for any expired profiles (`ITMS-90889`), expiring certs, or hang signatures."_
-- _"Lint my local `locales.json` with `asc_lint_metadata` before syncing anything to App Store Connect."_ _(Works offline without credentials!)_
-- _"Preview a `dryRun` sync of `locales.json` onto my next editable version using `asc_sync_version_localizations`."_
-- _"Prepare a fail-stop `dryRun` launch cutover plan with `asc_execute_launch_cutover` before we flip pricing and release live."_
-- _"Triage our latest 1–3 star customer reviews safely with `asc_list_customer_reviews` and draft calm developer replies."_
-
----
-
 ## Toolsets & Tool Catalog (72 Tools, Zero Dual-Mode Tools)
 
 By default, `ASC_TOOLSETS` enables `audit,apps,versions,testflight,reviews,api` (**39 tools**, keeping your LLM's context window fast and under the 40-tool budget). Set `ASC_TOOLSETS=all` for all **72 tools**, or `ASC_READ_ONLY=1` to strictly expose only the **35 read-only tools**.
@@ -270,7 +308,7 @@ Copy [`.asc-policy.example.json`](.asc-policy.example.json) to `.asc-policy.json
 
 ```json
 {
-  "$schema": "./node_modules/@gaurav-kr-pandey/appstore-connect-mcp/schemas/asc-policy.schema.json",
+  "$schema": "https://raw.githubusercontent.com/gaurav-kr-pandey/appstore-connect-mcp/main/schemas/asc-policy.schema.json",
   "defaultAppId": "1234567890",
   "defaultPlatform": "MAC_OS",
   "minOsVersionFloor": "15.0",

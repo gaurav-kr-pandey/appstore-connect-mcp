@@ -4,6 +4,12 @@ All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented i
 
 ## [Unreleased]
 
+### Improved
+
+- **Frictionless Setup & `init` Wizard UX:**
+  - Moved the 3-step 60-Second Setup to the top of `README.md`, unified `~/.appstore/AuthKey_XXXXXXXXXX.p8` paths across all clients, added a config-file path table for every client + plain-English Read-Only/Toolsets guide + Quick Troubleshooting table, fixed the `SKILL.md` install snippet for `npx` users (`curl`), and updated `.asc-policy.json` `$schema` to a raw GitHub URL.
+  - Upgraded `appstore-connect-mcp init` to auto-detect downloaded `~/Downloads/AuthKey_*.p8` keys, handle macOS Finder drag-and-drop quoted/escaped paths, and print friendly auth troubleshooting instead of stack traces.
+
 ## [1.0.2] - 2027-01-01
 
 ### Fixed & Improved

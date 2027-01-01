@@ -345,7 +345,7 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
       expect(help.out).toContain("Usage:");
 
       const init = await runBin(["init"], { ASC_BASE_URL: base }, [
-        `${rawKey}\n`,
+        `'${rawKey}'\n`,
         "\n",
         `${issuer}\n`,
         "88001122\n",
@@ -358,6 +358,7 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
         expect(statSync(savedKey).mode & 0o777).toBe(0o600);
       }
       expect(init.out).toContain(`ASC_PRIVATE_KEY_PATH="${savedKey}"`);
+      expect(init.out).toContain("~/.gemini/config/mcp_config.json");
 
       const doc = await runBin(["doctor"], {
         ASC_BASE_URL: base,
