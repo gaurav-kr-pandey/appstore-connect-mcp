@@ -13,6 +13,8 @@
 
 [![Install in Cursor](https://img.shields.io/badge/Cursor-Install%20MCP%20Server-000000?logo=cursor&logoColor=white)](https://cursor.com/en/install-mcp?name=appstore-connect&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBnYXVyYXYta3ItcGFuZGV5L2FwcHN0b3JlLWNvbm5lY3QtbWNwIl0sImVudiI6eyJBU0NfSVNTVUVSX0lEIjoiIiwiQVNDX0tFWV9JRCI6IiIsIkFTQ19QUklWQVRFX0tFWV9QQVRIIjoiIiwiQVNDX1JFQURfT05MWSI6IjEifX0%3D)
 [![Install in VS Code](https://img.shields.io/badge/VS%20Code-Install%20MCP%20Server-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=appstore-connect&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40gaurav-kr-pandey%2Fappstore-connect-mcp%22%5D%2C%22env%22%3A%7B%22ASC_ISSUER_ID%22%3A%22%24%7Binput%3AascIssuerId%7D%22%2C%22ASC_KEY_ID%22%3A%22%24%7Binput%3AascKeyId%7D%22%2C%22ASC_PRIVATE_KEY_PATH%22%3A%22%24%7Binput%3AascPrivateKeyPath%7D%22%2C%22ASC_READ_ONLY%22%3A%221%22%7D%7D)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-gaurav-kr-pandey-appstore-connect-mcp-d80e41e0/badge.svg)](https://www.tensorblock.co/mcp/servers/github-gaurav-kr-pandey-appstore-connect-mcp-d80e41e0)
+
 
 **A security-hardened, policy-aware, zero-telemetry Model Context Protocol (MCP) server for Apple's official App Store Connect API (v1–v4.6.1).**
 
