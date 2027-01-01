@@ -44,7 +44,7 @@ function loadPackageVersion(): string {
   } catch {
     // Fallback if package.json cannot be read
   }
-  return "1.0.1";
+  return "1.0.2";
 }
 
 export const SERVER_NAME = "appstore-connect-mcp";
