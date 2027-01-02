@@ -1,8 +1,10 @@
 // Copyright 2026 Gaurav Pandey (https://github.com/gaurav-kr-pandey/appstore-connect-mcp)
 // SPDX-License-Identifier: Apache-2.0
 
+import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import type { JsonApiDocument, JsonApiResource } from "../client/http.js";
+import { expandHome } from "../config.js";
 import { lintLocaleMetadata } from "../policy/linter.js";
 import { runGuardedWrite } from "../security/write-gate.js";
 import {
@@ -11,6 +13,7 @@ import {
   resolveAppId,
   resolveTargetAppInfo,
 } from "../tools/types.js";
+import { normalizeLocalPack } from "./audit.js";
 
 const appInfoLocUpdateSchema = z.object({
   locale: z.string().min(2).describe("BCP-47 locale (e.g. 'en-US')."),
@@ -91,12 +94,36 @@ export function createAppsWriteTools(): RegisteredToolSpec[] {
           .array(appInfoLocUpdateSchema)
           .optional()
           .describe("App Info localizations (name, subtitle, privacyPolicyUrl) to upsert."),
+        filePath: z
+          .string()
+          .optional()
+          .describe(
+            "Alternative path to a local metadata/locale pack JSON file (extracts locale, name, subtitle, privacyPolicyUrl).",
+          ),
         ...writeGateSchema,
       },
       async handler(args, ctx) {
         const appId = await resolveAppId(args.appId as string | undefined, ctx);
-        const locs =
+        let locs =
           (args.localizations as Array<z.infer<typeof appInfoLocUpdateSchema>> | undefined) ?? [];
+        if (locs.length === 0 && args.filePath) {
+          const p = expandHome(String(args.filePath));
+          if (!existsSync(p)) throw new Error(`Metadata file not found: ${p}`);
+          const pack = normalizeLocalPack(JSON.parse(readFileSync(p, "utf8")));
+          locs = pack
+            .filter(
+              (item) =>
+                item.name !== undefined ||
+                item.subtitle !== undefined ||
+                item.privacyPolicyUrl !== undefined,
+            )
+            .map((item) => ({
+              locale: item.locale,
+              ...(item.name != null ? { name: item.name } : {}),
+              ...(item.subtitle != null ? { subtitle: item.subtitle } : {}),
+              ...(item.privacyPolicyUrl != null ? { privacyPolicyUrl: item.privacyPolicyUrl } : {}),
+            }));
+        }
 
         // Pre-flight policy lint on all App Info localizations before any write
         if (locs.length > 0) {

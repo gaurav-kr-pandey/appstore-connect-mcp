@@ -1,6 +1,6 @@
 # App Store Connect MCP Server (`@gaurav-kr-pandey/appstore-connect-mcp`)
 
-> Security-hardened, policy-aware, zero-telemetry Model Context Protocol (MCP) server for Apple's official App Store Connect API (v1-v4.6.1, 1,342 operations). Ships 72 workflow tools (35 read-only + 37 policy-guarded write tools; 39 loaded by default under a 40-tool context budget), 2 MCP Resources, 5 MCP Prompts, an offline Apple App Review Policy & ASO Linter (Guidelines 5.2.5, 5.2.1, 2.3.7), pure-JS media/build uploaders, indirect prompt-injection UGC isolation, and a spec-validated OpenAPI escape hatch.
+> Security-hardened, policy-aware, zero-telemetry Model Context Protocol (MCP) server for Apple's official App Store Connect API (v1-v4.6.1, 1,342 operations). Ships 76 workflow tools (35 read-only + 41 policy-guarded write tools; 39 loaded by default under a 40-tool context budget), 2 MCP Resources, 5 MCP Prompts, an offline Apple App Review Policy & ASO Linter (Guidelines 5.2.5, 5.2.1, 2.3.7), pure-JS media/build uploaders, indirect prompt-injection UGC isolation, and a spec-validated OpenAPI escape hatch.
 
 ## Quickstart & CLI
 
@@ -14,12 +14,13 @@
 - `ASC_ISSUER_ID`: App Store Connect API Issuer UUID (required for live API calls)
 - `ASC_KEY_ID`: 10-character API Key ID (required for live API calls)
 - `ASC_PRIVATE_KEY_PATH` or `ASC_PRIVATE_KEY`: Path to `AuthKey_XXXXXXXXXX.p8` (`chmod 600`) or raw/Base64 PKCS#8 PEM
-- `ASC_READ_ONLY`: Set `1` to hide all 37 write tools and block non-GET HTTP requests before JWT signing
+- `ASC_READ_ONLY`: Set `1` to hide all 41 write tools and block non-GET HTTP requests before JWT signing
 - `ASC_TOOLSETS`: Comma-separated toolsets (`audit,apps,versions,testflight,reviews,api` by default, or `all`)
 - `ASC_DEFAULT_APP_ID` / `ASC_DEFAULT_BUNDLE_ID`: Optional default App ID or auto-resolved Bundle ID
 - `ASC_VENDOR_NUMBER`: Optional Apple Vendor Number (needed only for `asc_get_sales_report` / `asc_get_finance_report`)
 - `ASC_POLICY_CONFIG_PATH`: Optional path to `.asc-policy.json` (`minOsVersionFloor`, brand/competitor rules)
 - `ASC_AUDIT_LOG_PATH`: Append-only `0600` JSONL write log (default `~/.appstore/asc-mcp-audit.jsonl`)
+- `ASC_MAX_REQUESTS_PER_MINUTE`: Client-side 60s rolling request burst limit (default `120`, range `10`-`600`)
 
 ## Write-Safety Contract
 
@@ -28,7 +29,7 @@
 3. Irreversible or whole-replacement writes require secondary flags: `acknowledgeIrreversible`, `acknowledgeReplacesAll`, or `acknowledgeWithdrawsReview`.
 4. Zero dual-mode tools exist (`annotations.readOnlyHint === !isWrite` enforced at startup).
 
-## Toolsets (72 Tools: 35 Read-Only + 37 Write)
+## Toolsets (76 Tools: 35 Read-Only + 41 Write)
 
 - `audit` (default, 4 read): `asc_doctor`, `asc_lint_metadata`, `asc_get_app_audit`, `asc_diff_local_metadata`
 - `apps` (default, 3 read / 2 write): `asc_list_apps`, `asc_get_aso_catalog`, `asc_get_signing_inventory`, `asc_update_app_info`, `asc_update_app_tag_visibility`
@@ -37,9 +38,9 @@
 - `reviews` (default, 3 read / 5 write): `asc_list_review_submissions`, `asc_get_portal_action_links`, `asc_prepare_resolution_reply`, `asc_create_and_submit_review`, `asc_cancel_review_submission`, `asc_release_version`, `asc_set_phased_release`, `asc_execute_launch_cutover`
 - `api` (default, 3 read / 1 write): `asc_api_search`, `asc_api_describe`, `asc_api_get`, `asc_api_mutate`
 - `media` (opt-in, 2 read / 5 write): `asc_list_media`, `asc_get_asset_specs`, `asc_upload_media_asset`, `asc_replace_media_slot`, `asc_reorder_media`, `asc_delete_media_asset`, `asc_set_preview_poster_frame`
-- `iap` (opt-in, 5 read / 9 write): `asc_list_iaps`, `asc_list_subscriptions`, `asc_diagnose_iap_readiness`, `asc_list_iap_price_points`, `asc_list_promoted_iaps`, `asc_create_iap`, `asc_update_iap`, `asc_upsert_iap_localization`, `asc_set_iap_availability`, `asc_set_iap_price_schedule`, `asc_upload_iap_review_screenshot`, `asc_enable_iap_family_sharing`, `asc_upsert_promoted_iap`, `asc_delete_promoted_iap`
+- `iap` (opt-in, 5 read / 12 write): `asc_list_iaps`, `asc_list_subscriptions`, `asc_diagnose_iap_readiness`, `asc_list_iap_price_points`, `asc_list_promoted_iaps`, `asc_create_iap`, `asc_update_iap`, `asc_upsert_iap_localization`, `asc_sync_iap_localizations`, `asc_set_iap_availability`, `asc_set_iap_price_schedule`, `asc_upload_iap_review_screenshot`, `asc_upload_iap_promotional_image`, `asc_enable_iap_family_sharing`, `asc_upsert_promoted_iap`, `asc_delete_promoted_iap`, `asc_reorder_promoted_iaps`
 - `pricing` (opt-in, 2 read / 1 write): `asc_get_pricing_and_availability`, `asc_list_app_price_points`, `asc_update_app_price_schedule`
-- `growth` (opt-in, 6 read / 3 write): `asc_list_customer_reviews`, `asc_get_sales_report`, `asc_get_finance_report`, `asc_get_analytics_summary`, `asc_list_accessibility_declarations`, `asc_list_nominations`, `asc_reply_customer_review`, `asc_update_accessibility_declaration`, `asc_upsert_nomination`
+- `growth` (opt-in, 6 read / 4 write): `asc_list_customer_reviews`, `asc_get_sales_report`, `asc_get_finance_report`, `asc_get_analytics_summary`, `asc_list_accessibility_declarations`, `asc_list_nominations`, `asc_reply_customer_review`, `asc_update_accessibility_declaration`, `asc_upsert_nomination`, `asc_create_analytics_report_request`
 
 ## MCP Resources & Prompts
 

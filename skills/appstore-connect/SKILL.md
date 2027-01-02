@@ -20,7 +20,7 @@ Follow this disciplined, policy-safe workflow whenever operating against Apple A
 
 ## 2. Lint Metadata Offline Before Any Sync
 
-1. Run `asc_lint_metadata` (and `asc_diff_local_metadata` when working from a local JSON locale pack) **before** calling `asc_update_app_info` or `asc_sync_version_localizations`.
+1. Run `asc_lint_metadata` (and `asc_diff_local_metadata` when working from a local JSON locale pack) **before** calling `asc_update_app_info` (which accepts `filePath` directly for batch Name/Subtitle/Privacy URL updates) or `asc_sync_version_localizations`.
 2. Fix all blocking violations before writing:
    - **Guideline 5.2.5**: No unapproved Apple product/OS trademarks (`Mac`, `macOS`, `iPhone`, `iOS`, `Apple`, `App Store`, etc.) in App Name or Subtitle unless explicitly whitelisted in `.asc-policy.json`.
    - **Guideline 5.2.1**: No competitor brand names in keywords or metadata.
@@ -45,8 +45,10 @@ Follow this disciplined, policy-safe workflow whenever operating against Apple A
 - **Screenshots & Previews**: Use `asc_get_asset_specs` and `asc_list_media` first. `asc_upload_media_asset` and `asc_replace_media_slot` reject PNG alpha transparency and out-of-range MP4/MOV preview durations (must be 15–30s) locally before consuming upload slots. When replacing a slot in a full 10-screenshot set, pass `deleteFirstWhenFull: true`.
 - **IAPs & Subscriptions**:
   - Inspect `asc_list_iaps`, `asc_list_subscriptions`, and `asc_diagnose_iap_readiness`.
-  - Always configure IAP territory availability (`asc_set_iap_availability`) **before** setting the price schedule (`asc_set_iap_price_schedule`).
-  - First-time IAPs and subscriptions must be bundled with an App Store version submission via `inAppPurchaseVersionIds` / `subscriptionVersionIds` in `asc_create_and_submit_review`.
+  - Batch-sync IAP display names & descriptions with `asc_sync_iap_localizations`, upload 1024x1024 opaque RGB promoted artwork with `asc_upload_iap_promotional_image`, and order storefront cards with `asc_reorder_promoted_iaps`.
+  - Always configure IAP territory availability (`asc_set_iap_availability`) **before** setting the price schedule (`asc_set_iap_price_schedule`). Use `territories: ["USA", "IND", ...]` on `asc_list_iap_price_points` / `asc_list_app_price_points` for multi-territory PPP pricing.
+  - First-time IAPs and subscriptions must be bundled with an App Store version submission via `inAppPurchaseIds` (auto-resolved to API 4.4.1 versions), `inAppPurchaseVersionIds`, or `subscriptionVersionIds` in `asc_create_and_submit_review`.
+- **Analytics Bootstrap**: If `asc_get_analytics_summary` reports no active requests, call `asc_create_analytics_report_request` (`accessType: "ONGOING"`).
 
 ## 5. Pre-Submission Gate & Fail-Stop Launch Cutover
 

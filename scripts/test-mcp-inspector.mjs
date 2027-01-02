@@ -82,12 +82,12 @@ assert.ok(
 );
 console.log("  [PASS] tools/list (ASC_TOOLSETS=all + ASC_READ_ONLY=1): 35 read-only tools");
 
-// 3. Full catalog -> 72 tools (35 read-only + 37 write)
+// 3. Full catalog -> 76 tools (35 read-only + 41 write)
 const allTools = runInspector(["--method", "tools/list"], {
   ASC_TOOLSETS: "all",
 });
-assert.equal(allTools.tools.length, 72, `Expected 72 total tools, got ${allTools.tools.length}`);
-console.log("  [PASS] tools/list (ASC_TOOLSETS=all): 72 total tools");
+assert.equal(allTools.tools.length, 76, `Expected 76 total tools, got ${allTools.tools.length}`);
+console.log("  [PASS] tools/list (ASC_TOOLSETS=all): 76 total tools");
 
 // 4. MCP Resources -> list + read asc://spec/info & asc://policy/guidelines
 const resources = runInspector(["--method", "resources/list"]);

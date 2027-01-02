@@ -144,7 +144,7 @@ try {
   await client.connect(transport);
   try {
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 72);
+    assert.equal(tools.length, 76);
     const specRes = await client.readResource({ uri: "asc://spec/info" });
     assert.equal(JSON.parse(specRes.contents[0].text).operationCount, 1342);
     const lintRes = await client.callTool({
@@ -156,7 +156,7 @@ try {
     await client.close().catch(() => {});
   }
   console.log(
-    "  [PASS] Clean-Room STDIO MCP Execution: 72 tools, OpenAPI index, and policy linter",
+    "  [PASS] Clean-Room STDIO MCP Execution: 76 tools, OpenAPI index, and policy linter",
   );
 } finally {
   rmSync(cleanTmp, { recursive: true, force: true });

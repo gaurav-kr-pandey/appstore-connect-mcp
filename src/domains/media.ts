@@ -125,7 +125,13 @@ export function createMediaReadTools(): RegisteredToolSpec[] {
           .string()
           .optional()
           .describe(
-            "Optional filter (e.g. 'APP_SCREENSHOT', 'APP_PREVIEW', 'PRODUCT_PAGE_HEADER_ASSET').",
+            "Optional placement filter (e.g. 'APP_SCREENSHOT', 'APP_PREVIEW', 'PRODUCT_PAGE_HEADER_ASSET') or platform alias ('MAC', 'DESKTOP', 'IPHONE', 'IPAD', 'VISION', 'TV', 'WATCH').",
+          ),
+        deviceGroup: z
+          .string()
+          .optional()
+          .describe(
+            "Optional device group / platform filter (e.g. 'MAC', 'DESKTOP', 'IPHONE', 'IPAD', 'VISION_PRO', 'TV', 'WATCH').",
           ),
       },
       async handler(args, ctx) {
@@ -133,17 +139,243 @@ export function createMediaReadTools(): RegisteredToolSpec[] {
         const doc = await client.get<JsonApiDocument<JsonApiResource[] | JsonApiResource>>(
           "/v1/appAssetLibraryRefData",
         );
-        const filter = (args.placementType as string | undefined)?.trim().toUpperCase();
+        const normalizeGroupAlias = (raw?: string): string | undefined => {
+          const t = raw?.trim().toUpperCase();
+          if (!t) return undefined;
+          if (t === "DESKTOP" || t === "MACOS" || t === "MAC_OS" || t === "MAC")
+            return "MAC_PROFILE";
+          if (t === "VISION" || t === "VISIONOS" || t === "VISION_OS") return "VISION_PRO_PROFILE";
+          if (t === "TVOS" || t === "TV_OS" || t === "TV") return "TV_PROFILE";
+          return t;
+        };
+        const groupMatchTokens = (groupNorm?: string): string[] => {
+          if (!groupNorm) return [];
+          if (groupNorm === "MAC_PROFILE") return ["MAC_PROFILE", "MAC", "DESKTOP"];
+          if (groupNorm === "VISION_PRO_PROFILE") return ["VISION_PRO_PROFILE", "VISION"];
+          if (groupNorm === "TV_PROFILE") return ["TV_PROFILE", "TV", "APPLE_TV"];
+          return [groupNorm];
+        };
+        const matchesAnyToken = (value: string, tokens: string[]): boolean => {
+          if (tokens.length === 0) return true;
+          const upper = value.toUpperCase();
+          return tokens.some((tok) => upper.includes(tok));
+        };
+        const rawFilter = (args.placementType as string | undefined)?.trim().toUpperCase();
+        const rawDevice = normalizeGroupAlias(args.deviceGroup as string | undefined);
+        const aliasFromPlacement =
+          rawFilter &&
+          [
+            "DESKTOP",
+            "MAC",
+            "MACOS",
+            "MAC_OS",
+            "IPHONE",
+            "IPAD",
+            "VISION",
+            "VISIONOS",
+            "VISION_OS",
+            "TV",
+            "TVOS",
+            "TV_OS",
+            "WATCH",
+          ].includes(rawFilter)
+            ? normalizeGroupAlias(rawFilter)
+            : undefined;
+        const placementFilter = aliasFromPlacement ? undefined : rawFilter;
+        const groupFilter = rawDevice ?? aliasFromPlacement;
+        const groupTokens = groupMatchTokens(groupFilter);
+
         const rows = Array.isArray(doc.data) ? doc.data : doc.data ? [doc.data] : [];
         const referenceData = rows
           .map((item) => {
             const attrs = (item.attributes ?? {}) as Record<string, unknown>;
+            const hasStructuredSchema =
+              Array.isArray(attrs.features) ||
+              Array.isArray(attrs.groups) ||
+              Array.isArray(attrs.placementProfileGroups) ||
+              Array.isArray(attrs.placementTypes) ||
+              Array.isArray(attrs.imageSpecs) ||
+              Array.isArray(attrs.videoSpecs);
+            if (hasStructuredSchema && (placementFilter || groupFilter)) {
+              const matchedGroupIds = new Set<string>();
+              const matchedPlacementTypeIds = new Set<string>();
+              const matchedSpecIds = new Set<string>();
+              const matchedDisplayClassIds = new Set<string>();
+
+              const filteredFeatures: Array<Record<string, unknown>> = [];
+              if (Array.isArray(attrs.features)) {
+                for (const feat of attrs.features as Array<Record<string, unknown>>) {
+                  const policies = Array.isArray(feat.placementPolicies)
+                    ? (feat.placementPolicies as Array<Record<string, unknown>>)
+                    : [];
+                  const matchedPolicies = policies
+                    .filter((pol) => {
+                      const pt = String(pol.placementType ?? "").toUpperCase();
+                      return !placementFilter || pt.includes(placementFilter);
+                    })
+                    .map((pol) => {
+                      const pt = String(pol.placementType ?? "");
+                      const limits = Array.isArray(pol.groupLimits)
+                        ? (pol.groupLimits as Array<Record<string, unknown>>)
+                        : [];
+                      const filteredLimits = limits
+                        .map((gl) => {
+                          const gids = Array.isArray(gl.groupIds)
+                            ? (gl.groupIds as string[]).filter((g) =>
+                                matchesAnyToken(g, groupTokens),
+                              )
+                            : [];
+                          for (const g of gids) matchedGroupIds.add(g);
+                          return { ...gl, groupIds: gids };
+                        })
+                        .filter((gl) => gl.groupIds.length > 0);
+                      if (filteredLimits.length > 0 && pt) matchedPlacementTypeIds.add(pt);
+                      return { ...pol, groupLimits: filteredLimits };
+                    })
+                    .filter((pol) => pol.groupLimits.length > 0);
+                  if (matchedPolicies.length > 0) {
+                    filteredFeatures.push({
+                      featureId: feat.featureId,
+                      placementPolicies: matchedPolicies,
+                    });
+                  }
+                }
+              }
+
+              // OpenAPI v4.6.1 placementProfileGroups: { placementProfileGroupId, platform, displayClassId }
+              const filteredProfileGroups = Array.isArray(attrs.placementProfileGroups)
+                ? (attrs.placementProfileGroups as Array<Record<string, unknown>>).filter((g) => {
+                    const gid = String(g.placementProfileGroupId ?? "");
+                    const plat = String(g.platform ?? "");
+                    const dc = String(g.displayClassId ?? "");
+                    const matchesGroup =
+                      groupTokens.length === 0 ||
+                      matchesAnyToken(gid, groupTokens) ||
+                      matchesAnyToken(plat, groupTokens) ||
+                      matchesAnyToken(dc, groupTokens);
+                    if (!matchesGroup) return false;
+                    if (matchedGroupIds.size > 0 && gid && !matchedGroupIds.has(gid)) {
+                      return false;
+                    }
+                    if (gid) matchedGroupIds.add(gid);
+                    if (dc) matchedDisplayClassIds.add(dc);
+                    return true;
+                  })
+                : undefined;
+
+              // OpenAPI v4.6.1 placementTypes: { placementTypeId, acceptsAssetCategories, specMappings: [{ placementGroupId, specs }] }
+              const filteredPlacementTypes = Array.isArray(attrs.placementTypes)
+                ? (attrs.placementTypes as Array<Record<string, unknown>>)
+                    .filter((pt) => {
+                      const ptId = String(pt.placementTypeId ?? "").toUpperCase();
+                      if (placementFilter && !ptId.includes(placementFilter)) return false;
+                      if (
+                        matchedPlacementTypeIds.size > 0 &&
+                        !matchedPlacementTypeIds.has(String(pt.placementTypeId ?? ""))
+                      ) {
+                        return false;
+                      }
+                      return true;
+                    })
+                    .map((pt) => {
+                      const mappings = Array.isArray(pt.specMappings)
+                        ? (pt.specMappings as Array<Record<string, unknown>>).filter((m) => {
+                            const pgId = String(m.placementGroupId ?? "");
+                            if (matchedGroupIds.size > 0) return matchedGroupIds.has(pgId);
+                            return matchesAnyToken(pgId, groupTokens);
+                          })
+                        : [];
+                      for (const m of mappings) {
+                        if (Array.isArray(m.specs)) {
+                          for (const sid of m.specs as string[]) matchedSpecIds.add(sid);
+                        }
+                      }
+                      return { ...pt, specMappings: mappings };
+                    })
+                    .filter(
+                      (pt) =>
+                        !Array.isArray(pt.specMappings) ||
+                        pt.specMappings.length > 0 ||
+                        groupTokens.length === 0,
+                    )
+                : undefined;
+
+              const filterSpecs = (
+                rawSpecs: unknown,
+              ): Array<Record<string, unknown>> | undefined =>
+                Array.isArray(rawSpecs)
+                  ? (rawSpecs as Array<Record<string, unknown>>).filter((sp) => {
+                      const sid = String(sp.specId ?? "");
+                      if (matchedSpecIds.size > 0) return matchedSpecIds.has(sid);
+                      const compat = Array.isArray(sp.compatiblePlacementTypes)
+                        ? (sp.compatiblePlacementTypes as string[])
+                        : [];
+                      if (
+                        placementFilter &&
+                        compat.length > 0 &&
+                        !compat.some((c) => c.toUpperCase().includes(placementFilter))
+                      ) {
+                        return false;
+                      }
+                      if (
+                        groupTokens.length > 0 &&
+                        !matchesAnyToken(`${sid} ${String(sp.shortName ?? "")}`, groupTokens)
+                      ) {
+                        return false;
+                      }
+                      return true;
+                    })
+                  : undefined;
+
+              const filteredImageSpecs = filterSpecs(attrs.imageSpecs);
+              const filteredVideoSpecs = filterSpecs(attrs.videoSpecs);
+
+              const filteredDisplayClasses = Array.isArray(attrs.displayClasses)
+                ? (attrs.displayClasses as Array<Record<string, unknown>>).filter((dc) => {
+                    const dcId = String(dc.displayClassId ?? "");
+                    const fam = String(dc.deviceFamily ?? "");
+                    if (matchedDisplayClassIds.size > 0) return matchedDisplayClassIds.has(dcId);
+                    return matchesAnyToken(`${dcId} ${fam}`, groupTokens);
+                  })
+                : undefined;
+
+              // Legacy `groups` shape support
+              const filteredGroups = Array.isArray(attrs.groups)
+                ? (attrs.groups as Array<Record<string, unknown>>).filter((g) => {
+                    const gid = String(g.groupId ?? g.id ?? "");
+                    if (groupTokens.length > 0 && !matchesAnyToken(gid, groupTokens)) return false;
+                    if (matchedGroupIds.size > 0 && !matchedGroupIds.has(gid)) return false;
+                    return true;
+                  })
+                : undefined;
+
+              const outAttrs: Record<string, unknown> = {};
+              if (filteredFeatures.length > 0) outAttrs.features = filteredFeatures;
+              if (filteredProfileGroups && filteredProfileGroups.length > 0) {
+                outAttrs.placementProfileGroups = filteredProfileGroups;
+              }
+              if (filteredPlacementTypes && filteredPlacementTypes.length > 0) {
+                outAttrs.placementTypes = filteredPlacementTypes;
+              }
+              if (filteredImageSpecs && filteredImageSpecs.length > 0) {
+                outAttrs.imageSpecs = filteredImageSpecs;
+              }
+              if (filteredVideoSpecs && filteredVideoSpecs.length > 0) {
+                outAttrs.videoSpecs = filteredVideoSpecs;
+              }
+              if (filteredDisplayClasses && filteredDisplayClasses.length > 0) {
+                outAttrs.displayClasses = filteredDisplayClasses;
+              }
+              if (filteredGroups && filteredGroups.length > 0) outAttrs.groups = filteredGroups;
+              return { id: item.id, attributes: outAttrs };
+            }
+
             const filteredAttrs: Record<string, unknown> = {};
             for (const [k, v] of Object.entries(attrs)) {
               if (
-                !filter ||
-                k.toUpperCase().includes(filter) ||
-                JSON.stringify(v).toUpperCase().includes(filter)
+                !rawFilter ||
+                k.toUpperCase().includes(rawFilter) ||
+                JSON.stringify(v).toUpperCase().includes(rawFilter)
               ) {
                 filteredAttrs[k] = v;
               }
@@ -153,11 +385,18 @@ export function createMediaReadTools(): RegisteredToolSpec[] {
               attributes: filteredAttrs,
             };
           })
-          .filter((entry) => !filter || Object.keys(entry.attributes).length > 0);
+          .filter(
+            (entry) => !(rawFilter || groupFilter) || Object.keys(entry.attributes).length > 0,
+          );
 
         return okResult(
-          `Loaded Apple App Asset Library reference data (${referenceData.length} entry/entries)${filter ? ` filtered by '${filter}'` : ""}.`,
-          { filter: filter ?? null, count: referenceData.length, referenceData },
+          `Loaded Apple App Asset Library reference data (${referenceData.length} entry/entries)${rawFilter ? ` filtered by '${rawFilter}'` : ""}${groupFilter ? ` (group='${groupFilter}')` : ""}.`,
+          {
+            filter: rawFilter ?? null,
+            deviceGroup: groupFilter ?? null,
+            count: referenceData.length,
+            referenceData,
+          },
         );
       },
     },

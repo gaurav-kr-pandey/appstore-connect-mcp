@@ -109,6 +109,7 @@ export function createAppStoreConnectServer(options: CreateServerOptions = {}): 
       baseUrl: config.baseUrl,
       readOnly: config.readOnly,
       debug: config.debug,
+      maxRequestsPerMinute: config.maxRequestsPerMinute,
     });
     return lazyClient;
   };

@@ -34,7 +34,7 @@ npx -y @modelcontextprotocol/inspector --cli \
   --tool-arg 'locales=[{"locale":"en-US","name":"Mac Focus Pro","subtitle":"Free No Subscription Timer","keywords":"mac, focus, free"}]'
 ```
 
-When you are ready to connect your App Store Connect account, start with **`ASC_READ_ONLY=1`** (hides all 37 write tools **and** refuses every non-`GET` HTTP request before JWT signing).
+When you are ready to connect your App Store Connect account, start with **`ASC_READ_ONLY=1`** (hides all 41 write tools **and** refuses every non-`GET` HTTP request before JWT signing).
 
 ---
 
@@ -50,7 +50,7 @@ The wizard guides you end-to-end with zero manual JSON editing:
 
 - **Finds or downloads your `.p8` key:** Scans `~/Downloads` & `~/.appstore` (with a numbered picker if you have multiple keys), or opens [App Store Connect Team Keys](https://appstoreconnect.apple.com/access/integrations/api) in your browser and **auto-picks `AuthKey_*.p8` the moment it finishes downloading** _(Finder drag-and-drop also works; pass `--no-browser` over SSH/CI)_.
 - **Locks down security & tests live auth:** Auto-extracts your 10-char Key ID, validates your 36-char Issuer UUID, copies the key to `~/.appstore/AuthKey_XXXXXXXXXX.p8` with **`chmod 600`**, checks system clock drift, and verifies live ES256 authentication with Apple.
-- **Auto-configures your AI client & workflow skill:** Safely detects **Antigravity**, **Cursor**, **Claude Desktop**, **Windsurf**, and **Claude Code**, creates a `.bak` backup, merges only `"appstore-connect"` (preserving every other MCP server, `chmod 600`), lets you pin a default app + pick Core (39) vs All (72) tools, and installs [`SKILL.md`](skills/appstore-connect/SKILL.md).
+- **Auto-configures your AI client & workflow skill:** Safely detects **Antigravity**, **Cursor**, **Claude Desktop**, **Windsurf**, and **Claude Code**, creates a `.bak` backup, merges only `"appstore-connect"` (preserving every other MCP server, `chmod 600`), lets you pin a default app + pick Core (39) vs All (76) tools, and installs [`SKILL.md`](skills/appstore-connect/SKILL.md).
 
 ### Step 2 — Verify & Run Your First Audit
 
@@ -168,11 +168,11 @@ curl -fsSL https://raw.githubusercontent.com/gaurav-kr-pandey/appstore-connect-m
 #### Understanding the 2 Key Settings (Plain English)
 
 - **Read-Only vs. Write Mode (`ASC_READ_ONLY`):**
-  - `"1"` _(recommended to start)_ — Hides all 37 write tools **and** blocks any non-`GET` request inside the HTTP client. Safe for everyday audits.
+  - `"1"` _(recommended to start)_ — Hides all 41 write tools **and** blocks any non-`GET` request inside the HTTP client. Safe for everyday audits.
   - `"0"` _(or remove the line)_ — Enables guarded writes. Every write still supports `dryRun: true` previews, requires explicit boolean `confirm: true` + `reason`, and logs to `~/.appstore/asc-mcp-audit.jsonl` (view anytime with `npx -y @gaurav-kr-pandey/appstore-connect-mcp audit-log`).
 - **Default Tools vs. All Tools (`ASC_TOOLSETS`):**
   - Default loads **39 core ship-loop tools** (`audit,apps,versions,testflight,reviews,api`) to keep your AI fast and under a 40-tool context budget.
-  - Add `"ASC_TOOLSETS": "all"` to expose all **72 tools** (adds Media, IAPs/Subscriptions, Pricing, Customer Reviews, and Sales/Finance).
+  - Add `"ASC_TOOLSETS": "all"` to expose all **76 tools** (adds Media, IAPs/Subscriptions, Pricing, Customer Reviews, and Sales/Finance).
 
 #### Quick Troubleshooting
 
@@ -202,7 +202,7 @@ curl -fsSL https://raw.githubusercontent.com/gaurav-kr-pandey/appstore-connect-m
 flowchart LR
     Client["AI Client<br/>(Claude / Cursor / Antigravity / VS Code / Codex)"]
     subgraph Server["@gaurav-kr-pandey/appstore-connect-mcp (Local STDIO · Zero Telemetry)"]
-        Router["Toolset Router<br/>(39 default / 72 total tools<br/>+ 2 Resources + 5 Prompts)"]
+        Router["Toolset Router<br/>(39 default / 76 total tools<br/>+ 2 Resources + 5 Prompts)"]
         Policy["Apple Review & ASO Linter<br/>(5.2.5 · 5.2.1 · 2.3.7 · .asc-policy.json)"]
         Gate["Defense-in-Depth Write Gate<br/>(ASC_READ_ONLY · dryRun · confirm+reason<br/>0600 JSONL Audit Log · Redactor)"]
         UGC["UGC Prompt-Injection Shield<br/>(Customer Reviews Envelope)"]
@@ -230,11 +230,11 @@ flowchart LR
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Apple Review Policy & ASO Linter**              | Offline + live lint rules for **Guideline 5.2.5** (Apple trademarks in Name/Subtitle), **Guideline 5.2.1** (competitor keywords), **Guideline 2.3.7** (multilingual prices/`free`/`trial`/`no subscription` outside Description), character limits (`30/30/100/170/4000`), duplicate keywords, and custom `.asc-policy.json` rules.                                                             |
 | **One-Call End-to-End Store & Signing Audits**    | `asc_get_app_audit` checks App Info, Categories, Versions, `buildBundles` (`minimumOsVersion` regressions like `26.5 > 15.0`), export compliance, `MISSING_METADATA` IAPs, TestFlight placeholder copy, hidden stale demo credentials, Accessibility labels, and live metadata lint in one call — complemented by `asc_get_signing_inventory` (`ITMS-90889`) and `asc_get_build_diagnostics`.   |
-| **Defense-in-Depth Write Safety**                 | Dual-layer `ASC_READ_ONLY=1` (omits all 37 write tools **and** blocks non-GET/PUT in `AscHttpClient` before JWT signing), zero dual-mode tools, recursive secret redaction (`demoAccountPassword`, PEMs, certs/profiles, JWTs), `redirect: "manual"`, zero auto-retries on writes, strict JSON boolean `confirm: true` + `reason`, secondary irreversible acks, and `0600` JSONL audit logging. |
+| **Defense-in-Depth Write Safety**                 | Dual-layer `ASC_READ_ONLY=1` (omits all 41 write tools **and** blocks non-GET/PUT in `AscHttpClient` before JWT signing), zero dual-mode tools, recursive secret redaction (`demoAccountPassword`, PEMs, certs/profiles, JWTs), `redirect: "manual"`, zero auto-retries on writes, strict JSON boolean `confirm: true` + `reason`, secondary irreversible acks, and `0600` JSONL audit logging. |
 | **Fail-Stop Launch Cutover**                      | `asc_execute_launch_cutover` verifies `PENDING_DEVELOPER_RELEASE` and approved IAPs, optionally enables Family Sharing and replaces App Price Schedules, verifies the live price against Apple, and **halts before releasing** if any check fails.                                                                                                                                              |
 | **Indirect Prompt-Injection Defense**             | App Store customer reviews (`asc_list_customer_reviews`) are wrapped in an explicit `untrustedExternalContent` envelope separating external user text from agent instructions.                                                                                                                                                                                                                  |
 | **Pure-JS Media & API 4.1 Build Uploader**        | Zero native C++ addons (3 runtime deps: `@modelcontextprotocol/sdk`, `jose`, `zod`): parses PNG/JPEG headers locally to reject alpha channels before upload, walks full-file ISO BMFF `moov`/`mvhd` boxes for 15–30s durations, and streams MD5+SHA-256 chunked `PUT` uploads for `.ipa`/`.pkg` builds, screenshots, previews, and IAP review screenshots with `notifications/progress`.        |
-| **Full Official Apple OpenAPI v4.6.1 Coverage**   | **72 curated tools** across 10 modular toolsets (**39** loaded by default under a 40-tool context budget) **plus** a spec-validated OpenAPI escape hatch (`asc_api_search`, `asc_api_describe`, `asc_api_get`, `asc_api_mutate`) indexing all **1,342 official Apple endpoints** (API 4.1 `buildBundles`, 4.4.1 `inAppPurchaseVersions` & `subscriptionVersions`, 4.5.1 `appAssetLibraries`).   |
+| **Full Official Apple OpenAPI v4.6.1 Coverage**   | **76 curated tools** across 10 modular toolsets (**39** loaded by default under a 40-tool context budget) **plus** a spec-validated OpenAPI escape hatch (`asc_api_search`, `asc_api_describe`, `asc_api_get`, `asc_api_mutate`) indexing all **1,342 official Apple endpoints** (API 4.1 `buildBundles`, 4.4.1 `inAppPurchaseVersions` & `subscriptionVersions`, 4.5.1 `appAssetLibraries`).   |
 | **100% Official Apple REST API & Zero Telemetry** | Zero undocumented web scraping, zero headless browsers, **zero phone-home analytics or telemetry**. Portal-only Apple surfaces are bridged cleanly via deep links (`asc_get_portal_action_links`) and reply drafts (`asc_prepare_resolution_reply`).                                                                                                                                            |
 
 ---
@@ -256,22 +256,22 @@ flowchart LR
 
 ---
 
-## Toolsets & Tool Catalog (72 Tools, Zero Dual-Mode Tools)
+## Toolsets & Tool Catalog (76 Tools, Zero Dual-Mode Tools)
 
-By default, `ASC_TOOLSETS` enables `audit,apps,versions,testflight,reviews,api` (**39 tools**, keeping your LLM's context window fast and under the 40-tool budget). Set `ASC_TOOLSETS=all` for all **72 tools**, or `ASC_READ_ONLY=1` to strictly expose only the **35 read-only tools**.
+By default, `ASC_TOOLSETS` enables `audit,apps,versions,testflight,reviews,api` (**39 tools**, keeping your LLM's context window fast and under the 40-tool budget). Set `ASC_TOOLSETS=all` for all **76 tools**, or `ASC_READ_ONLY=1` to strictly expose only the **35 read-only tools**.
 
-| Toolset      | Default | Read-Only Tools (`readOnlyHint: true`)                                                                                                                                                     | Guarded Write Tools (`confirm: true` + `reason`)                                                                                                                                                                                                                        |
-| ------------ | :-----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `audit`      |   Yes   | `asc_doctor`, `asc_lint_metadata`, `asc_get_app_audit`, `asc_diff_local_metadata`                                                                                                          | —                                                                                                                                                                                                                                                                       |
-| `apps`       |   Yes   | `asc_list_apps`, `asc_get_aso_catalog`, `asc_get_signing_inventory`                                                                                                                        | `asc_update_app_info`, `asc_update_app_tag_visibility`                                                                                                                                                                                                                  |
-| `versions`   |   Yes   | `asc_list_versions`, `asc_get_version_details`                                                                                                                                             | `asc_create_version`, `asc_attach_build`, `asc_sync_version_localizations`, `asc_update_review_details`                                                                                                                                                                 |
-| `testflight` |   Yes   | `asc_list_builds`, `asc_wait_for_build`, `asc_get_testflight_config`, `asc_get_encryption_declarations`, `asc_get_build_diagnostics`                                                       | `asc_upload_build` _(API 4.1)_, `asc_update_testflight_metadata`, `asc_upsert_beta_group`, `asc_add_beta_tester`, `asc_remove_beta_tester`, `asc_assign_build_to_beta_group`, `asc_expire_build`                                                                        |
-| `reviews`    |   Yes   | `asc_list_review_submissions`, `asc_get_portal_action_links`, `asc_prepare_resolution_reply`                                                                                               | `asc_create_and_submit_review` _(FR-03.6 gate)_, `asc_cancel_review_submission`, `asc_release_version`, `asc_set_phased_release`, `asc_execute_launch_cutover` _(fail-stop)_                                                                                            |
-| `api`        |   Yes   | `asc_api_search`, `asc_api_describe`, `asc_api_get`                                                                                                                                        | `asc_api_mutate`                                                                                                                                                                                                                                                        |
-| `media`      | Opt-in  | `asc_list_media`, `asc_get_asset_specs`                                                                                                                                                    | `asc_upload_media_asset` _(opaque RGB/MP4 check)_, `asc_replace_media_slot`, `asc_reorder_media`, `asc_delete_media_asset`, `asc_set_preview_poster_frame`                                                                                                              |
-| `iap`        | Opt-in  | `asc_list_iaps`, `asc_list_subscriptions`, `asc_diagnose_iap_readiness`, `asc_list_iap_price_points`, `asc_list_promoted_iaps`                                                             | `asc_create_iap`, `asc_update_iap`, `asc_upsert_iap_localization`, `asc_set_iap_availability`, `asc_set_iap_price_schedule`, `asc_upload_iap_review_screenshot`, `asc_enable_iap_family_sharing` _(irreversible)_, `asc_upsert_promoted_iap`, `asc_delete_promoted_iap` |
-| `pricing`    | Opt-in  | `asc_get_pricing_and_availability`, `asc_list_app_price_points`                                                                                                                            | `asc_update_app_price_schedule` _(whole replace)_                                                                                                                                                                                                                       |
-| `growth`     | Opt-in  | `asc_list_customer_reviews` _(UGC-isolated)_, `asc_get_sales_report`, `asc_get_finance_report`, `asc_get_analytics_summary`, `asc_list_accessibility_declarations`, `asc_list_nominations` | `asc_reply_customer_review`, `asc_update_accessibility_declaration`, `asc_upsert_nomination`                                                                                                                                                                            |
+| Toolset      | Default | Read-Only Tools (`readOnlyHint: true`)                                                                                                                                                     | Guarded Write Tools (`confirm: true` + `reason`)                                                                                                                                                                                                                                                                                                                       |
+| ------------ | :-----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `audit`      |   Yes   | `asc_doctor`, `asc_lint_metadata`, `asc_get_app_audit`, `asc_diff_local_metadata`                                                                                                          | —                                                                                                                                                                                                                                                                                                                                                                      |
+| `apps`       |   Yes   | `asc_list_apps`, `asc_get_aso_catalog`, `asc_get_signing_inventory`                                                                                                                        | `asc_update_app_info`, `asc_update_app_tag_visibility`                                                                                                                                                                                                                                                                                                                 |
+| `versions`   |   Yes   | `asc_list_versions`, `asc_get_version_details`                                                                                                                                             | `asc_create_version`, `asc_attach_build`, `asc_sync_version_localizations`, `asc_update_review_details`                                                                                                                                                                                                                                                                |
+| `testflight` |   Yes   | `asc_list_builds`, `asc_wait_for_build`, `asc_get_testflight_config`, `asc_get_encryption_declarations`, `asc_get_build_diagnostics`                                                       | `asc_upload_build` _(API 4.1)_, `asc_update_testflight_metadata`, `asc_upsert_beta_group`, `asc_add_beta_tester`, `asc_remove_beta_tester`, `asc_assign_build_to_beta_group`, `asc_expire_build`                                                                                                                                                                       |
+| `reviews`    |   Yes   | `asc_list_review_submissions`, `asc_get_portal_action_links`, `asc_prepare_resolution_reply`                                                                                               | `asc_create_and_submit_review` _(FR-03.6 gate)_, `asc_cancel_review_submission`, `asc_release_version`, `asc_set_phased_release`, `asc_execute_launch_cutover` _(fail-stop)_                                                                                                                                                                                           |
+| `api`        |   Yes   | `asc_api_search`, `asc_api_describe`, `asc_api_get`                                                                                                                                        | `asc_api_mutate`                                                                                                                                                                                                                                                                                                                                                       |
+| `media`      | Opt-in  | `asc_list_media`, `asc_get_asset_specs`                                                                                                                                                    | `asc_upload_media_asset` _(opaque RGB/MP4 check)_, `asc_replace_media_slot`, `asc_reorder_media`, `asc_delete_media_asset`, `asc_set_preview_poster_frame`                                                                                                                                                                                                             |
+| `iap`        | Opt-in  | `asc_list_iaps`, `asc_list_subscriptions`, `asc_diagnose_iap_readiness`, `asc_list_iap_price_points`, `asc_list_promoted_iaps`                                                             | `asc_create_iap`, `asc_update_iap`, `asc_upsert_iap_localization`, `asc_sync_iap_localizations`, `asc_set_iap_availability`, `asc_set_iap_price_schedule`, `asc_upload_iap_review_screenshot`, `asc_upload_iap_promotional_image`, `asc_enable_iap_family_sharing` _(irreversible)_, `asc_upsert_promoted_iap`, `asc_delete_promoted_iap`, `asc_reorder_promoted_iaps` |
+| `pricing`    | Opt-in  | `asc_get_pricing_and_availability`, `asc_list_app_price_points`                                                                                                                            | `asc_update_app_price_schedule` _(whole replace)_                                                                                                                                                                                                                                                                                                                      |
+| `growth`     | Opt-in  | `asc_list_customer_reviews` _(UGC-isolated)_, `asc_get_sales_report`, `asc_get_finance_report`, `asc_get_analytics_summary`, `asc_list_accessibility_declarations`, `asc_list_nominations` | `asc_reply_customer_review`, `asc_update_accessibility_declaration`, `asc_upsert_nomination`, `asc_create_analytics_report_request`                                                                                                                                                                                                                                    |
 
 ### MCP Resources & Prompts
 
@@ -310,7 +310,7 @@ Copy [`.asc-policy.example.json`](.asc-policy.example.json) to `.asc-policy.json
 Full threat model and disclosure policy: [SECURITY.md](SECURITY.md). Strict quantitative SLOs, 7-layer testing protocol, and OpenSSF Gold reliability gates: [docs/ACCEPTANCE_AND_RELIABILITY.md](docs/ACCEPTANCE_AND_RELIABILITY.md).
 
 - **Local-Only ES256 Signing:** `jose` WebCrypto locally; 15-min token TTL, 12-min proactive refresh; `.p8` key never leaves your host.
-- **Dual-Layer Read-Only Mode (`ASC_READ_ONLY=1`):** Omits all 37 write tools at registration **and** throws `403 READ_ONLY_MODE` in `AscHttpClient` before JWT signing or network I/O.
+- **Dual-Layer Read-Only Mode (`ASC_READ_ONLY=1`):** Omits all 41 write tools at registration **and** throws `403 READ_ONLY_MODE` in `AscHttpClient` before JWT signing or network I/O.
 - **Strict STDIO Transport Hygiene:** Zero `console.log()` in server runtime (enforced by Biome `noConsole`); `stdout` carries MCP JSON-RPC frames exclusively and all diagnostics go to `stderr`.
 - **No Auto-Retries on Writes:** `429`/`5xx`/network retries run strictly on `GET`; `POST`/`PATCH`/`DELETE`/`PUT` never auto-retry.
 - **No Redirect Leaks & Origin-Pinned Cursors:** `redirect: "manual"` on all requests; pagination cursors validated strictly against `https://api.appstoreconnect.apple.com`.
@@ -336,21 +336,22 @@ Apple does not expose several web-portal workflows via its public REST API. Rath
 
 See [.env.example](.env.example) for a full template:
 
-| Variable                 |    Required     | Default                                      | Description                                                 |
-| ------------------------ | :-------------: | -------------------------------------------- | ----------------------------------------------------------- |
-| `ASC_ISSUER_ID`          |  For live API   | —                                            | App Store Connect API Issuer UUID                           |
-| `ASC_KEY_ID`             |  For live API   | —                                            | 10-character Key ID                                         |
-| `ASC_PRIVATE_KEY_PATH`   | One of path/key | —                                            | Path to `.p8` file (`~` supported; `chmod 600` recommended) |
-| `ASC_PRIVATE_KEY`        | One of path/key | —                                            | Raw PKCS#8 PEM or Base64-encoded PEM (for CI/containers)    |
-| `ASC_READ_ONLY`          |       No        | `0`                                          | Set `1` to enforce dual-layer read-only mode                |
-| `ASC_TOOLSETS`           |       No        | `audit,apps,versions,testflight,reviews,api` | Comma-separated toolsets or `all`                           |
-| `ASC_DEFAULT_APP_ID`     |       No        | —                                            | Default numeric App ID                                      |
-| `ASC_DEFAULT_BUNDLE_ID`  |       No        | —                                            | Default Bundle ID (auto-resolved and cached to App ID)      |
-| `ASC_VENDOR_NUMBER`      |       No        | —                                            | Numeric Apple Vendor Number (Sales/Finance reports only)    |
-| `ASC_POLICY_CONFIG_PATH` |       No        | `./.asc-policy.json`                         | Custom path to `.asc-policy.json`                           |
-| `ASC_MAX_RESPONSE_CHARS` |       No        | `80000`                                      | Page-boundary response budget for paginated reads           |
-| `ASC_AUDIT_LOG_PATH`     |       No        | `~/.appstore/asc-mcp-audit.jsonl`            | Append-only JSONL write audit log (`0600`)                  |
-| `ASC_DEBUG`              |       No        | `0`                                          | Set `1` for redacted diagnostic logs on `stderr` only       |
+| Variable                      |    Required     | Default                                      | Description                                                               |
+| ----------------------------- | :-------------: | -------------------------------------------- | ------------------------------------------------------------------------- |
+| `ASC_ISSUER_ID`               |  For live API   | —                                            | App Store Connect API Issuer UUID                                         |
+| `ASC_KEY_ID`                  |  For live API   | —                                            | 10-character Key ID                                                       |
+| `ASC_PRIVATE_KEY_PATH`        | One of path/key | —                                            | Path to `.p8` file (`~` supported; `chmod 600` recommended)               |
+| `ASC_PRIVATE_KEY`             | One of path/key | —                                            | Raw PKCS#8 PEM or Base64-encoded PEM (for CI/containers)                  |
+| `ASC_READ_ONLY`               |       No        | `0`                                          | Set `1` to enforce dual-layer read-only mode                              |
+| `ASC_TOOLSETS`                |       No        | `audit,apps,versions,testflight,reviews,api` | Comma-separated toolsets or `all`                                         |
+| `ASC_DEFAULT_APP_ID`          |       No        | —                                            | Default numeric App ID                                                    |
+| `ASC_DEFAULT_BUNDLE_ID`       |       No        | —                                            | Default Bundle ID (auto-resolved and cached to App ID)                    |
+| `ASC_VENDOR_NUMBER`           |       No        | —                                            | Numeric Apple Vendor Number (Sales/Finance reports only)                  |
+| `ASC_POLICY_CONFIG_PATH`      |       No        | `./.asc-policy.json`                         | Custom path to `.asc-policy.json`                                         |
+| `ASC_MAX_RESPONSE_CHARS`      |       No        | `80000`                                      | Page-boundary response budget for paginated reads                         |
+| `ASC_MAX_REQUESTS_PER_MINUTE` |       No        | `120`                                        | Client-side 60s burst limit (`10`–`600`; paired with `X-Rate-Limit` pace) |
+| `ASC_AUDIT_LOG_PATH`          |       No        | `~/.appstore/asc-mcp-audit.jsonl`            | Append-only JSONL write audit log (`0600`)                                |
+| `ASC_DEBUG`                   |       No        | `0`                                          | Set `1` for redacted diagnostic logs on `stderr` only                     |
 
 ---
 
@@ -373,6 +374,9 @@ npm run test:reliability
 # Standalone clean-room production tarball (.tgz) smoke test
 npm run test:pack
 
+# Opt-in live read-only smoke test against your own Apple App Store Connect account (all 35 read-only tools)
+ASC_LIVE_TEST=1 npm run test:live-readonly
+
 # Launch interactive Official MCP Inspector UI
 npx @modelcontextprotocol/inspector node dist/index.js
 
@@ -380,7 +384,7 @@ npx @modelcontextprotocol/inspector node dist/index.js
 npm run update:openapi
 ```
 
-> **Inspect Online on Glama:** You can also browse all 72 tool schemas, view the live server quality score, and test the server online via [Glama MCP Directory & Inspector](https://glama.ai/mcp/servers/gaurav-kr-pandey/appstore-connect-mcp).
+> **Inspect Online on Glama:** You can also browse all 76 tool schemas, view the live server quality score, and test the server online via [Glama MCP Directory & Inspector](https://glama.ai/mcp/servers/gaurav-kr-pandey/appstore-connect-mcp).
 
 ---
 

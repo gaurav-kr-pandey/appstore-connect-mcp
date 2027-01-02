@@ -269,14 +269,14 @@ describe("MCP STDIO Protocol End-to-End (compiled dist/index.js)", () => {
     }
   });
 
-  it("exposes 39 default tools and all 72 tools when ASC_TOOLSETS=all without ASC_READ_ONLY", async () => {
+  it("exposes 39 default tools and all 76 tools when ASC_TOOLSETS=all without ASC_READ_ONLY", async () => {
     const defaultClient = await connectStdioServer({});
     const { tools: defaultTools } = await defaultClient.listTools();
     expect(defaultTools).toHaveLength(39);
 
     const allClient = await connectStdioServer({ ASC_TOOLSETS: "all" });
     const { tools: allTools } = await allClient.listTools();
-    expect(allTools).toHaveLength(72);
+    expect(allTools).toHaveLength(76);
 
     const mutate = allTools.find((t) => t.name === "asc_api_mutate");
     expect(mutate?.annotations?.readOnlyHint).toBe(false);

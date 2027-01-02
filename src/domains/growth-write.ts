@@ -369,5 +369,97 @@ export function createGrowthWriteTools(): RegisteredToolSpec[] {
         );
       },
     },
+    {
+      name: "asc_create_analytics_report_request",
+      toolset: "growth",
+      isWrite: true,
+      description:
+        "Bootstrap App Store Connect Analytics reporting for an app (POST /v1/analyticsReportRequests) with accessType='ONGOING' (daily/weekly/monthly reports) or 'ONE_TIME_SNAPSHOT'. Pre-checks existing requests to prevent duplicate ONGOING requests.",
+      annotations: {
+        title: "Create App Store Analytics Report Request",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      inputSchema: {
+        appId: z.string().optional().describe("App Store Connect app ID."),
+        accessType: z
+          .enum(["ONGOING", "ONE_TIME_SNAPSHOT"])
+          .default("ONGOING")
+          .describe("Analytics access type (default 'ONGOING')."),
+        ...writeGateSchema,
+      },
+      async handler(args, ctx) {
+        const appId = await resolveAppId(args.appId as string | undefined, ctx);
+        const accessType =
+          (args.accessType as "ONGOING" | "ONE_TIME_SNAPSHOT" | undefined) ?? "ONGOING";
+        const client = ctx.getClient();
+
+        // Check existing requests so ONGOING is cleanly idempotent
+        if (accessType === "ONGOING") {
+          const existingDoc = await client
+            .get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/analyticsReportRequests`, {
+              limit: 20,
+            })
+            .catch(() => null);
+          const existingOngoing = (Array.isArray(existingDoc?.data) ? existingDoc.data : []).find(
+            (r) =>
+              r.attributes?.accessType === "ONGOING" &&
+              r.attributes?.stoppedDueToInactivity !== true,
+          );
+          if (existingOngoing?.id) {
+            return okResult(
+              `App ${appId} already has an active ONGOING analytics report request (ID: ${existingOngoing.id}).`,
+              {
+                appId,
+                id: existingOngoing.id,
+                accessType: "ONGOING",
+                alreadyActive: true,
+              },
+            );
+          }
+        }
+
+        const body = {
+          data: {
+            type: "analyticsReportRequests",
+            attributes: { accessType },
+            relationships: { app: { data: { type: "apps", id: appId } } },
+          },
+        };
+
+        const { dryRun, result } = await runGuardedWrite({
+          tool: "asc_create_analytics_report_request",
+          method: "POST",
+          path: "/v1/analyticsReportRequests",
+          resourceId: appId,
+          dryRun: args.dryRun === true,
+          confirm: args.confirm,
+          reason: args.reason,
+          auditLogger: ctx.auditLogger,
+          preview: () => ({ appId, accessType, body }),
+          execute: async () => {
+            const doc = await client.post<JsonApiDocument<JsonApiResource>>(
+              "/v1/analyticsReportRequests",
+              body,
+            );
+            return {
+              id: doc.data?.id,
+              appId,
+              accessType: doc.data?.attributes?.accessType ?? accessType,
+              stoppedDueToInactivity: doc.data?.attributes?.stoppedDueToInactivity ?? false,
+            };
+          },
+        });
+
+        return okResult(
+          dryRun
+            ? `Dry-run: would create ${accessType} analytics report request for app ${appId}.`
+            : `Created ${accessType} analytics report request for app ${appId} (ID: ${String((result as { id?: string }).id ?? "")}).`,
+          { dryRun, ...result },
+        );
+      },
+    },
   ];
 }

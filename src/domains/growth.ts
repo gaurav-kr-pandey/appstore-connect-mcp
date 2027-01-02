@@ -412,23 +412,54 @@ export function createGrowthReadTools(): RegisteredToolSpec[] {
       },
       async handler(args, ctx) {
         const client = ctx.getClient();
-        const stateFilter = (args.state as string | undefined) ?? "DRAFT,SUBMITTED,ARCHIVED";
         const relatedAppId = (args.appId as string | undefined)?.trim() || undefined;
-        const doc = await client.get<JsonApiDocument<JsonApiResource[]>>("/v1/nominations", {
-          "filter[state]": stateFilter,
-          "filter[relatedApps]": relatedAppId,
-          limit: (args.limit as number | undefined) ?? 25,
-        });
-        const nominations = (Array.isArray(doc.data) ? doc.data : []).map((n) => ({
-          id: n.id,
-          name: n.attributes?.name,
-          type: n.attributes?.type,
-          state: n.attributes?.state,
-          publishStartDate: n.attributes?.publishStartDate ?? null,
-          publishEndDate: n.attributes?.publishEndDate ?? null,
-        }));
+        const limit = (args.limit as number | undefined) ?? 25;
+        const explicitState = args.state as "DRAFT" | "SUBMITTED" | "ARCHIVED" | undefined;
+        // Apple's GET /v1/nominations requires a single state value per request ("Expect one of DRAFT,SUBMITTED,ARCHIVED").
+        const statesToQuery = explicitState
+          ? [explicitState]
+          : (["DRAFT", "SUBMITTED", "ARCHIVED"] as const);
+
+        const responses = await Promise.allSettled(
+          statesToQuery.map((st) =>
+            client.get<JsonApiDocument<JsonApiResource[]>>("/v1/nominations", {
+              "filter[state]": st,
+              "filter[relatedApps]": relatedAppId,
+              limit,
+            }),
+          ),
+        );
+
+        const byId = new Map<string, JsonApiResource>();
+        let firstError: unknown = null;
+        let succeeded = 0;
+        for (const res of responses) {
+          if (res.status === "fulfilled") {
+            succeeded += 1;
+            for (const n of Array.isArray(res.value.data) ? res.value.data : []) {
+              if (!byId.has(n.id)) byId.set(n.id, n);
+            }
+          } else if (!firstError) {
+            firstError = res.reason;
+          }
+        }
+        if (succeeded === 0 && firstError) {
+          throw firstError;
+        }
+
+        const nominations = Array.from(byId.values())
+          .slice(0, limit)
+          .map((n) => ({
+            id: n.id,
+            name: n.attributes?.name,
+            type: n.attributes?.type,
+            state: n.attributes?.state,
+            publishStartDate: n.attributes?.publishStartDate ?? null,
+            publishEndDate: n.attributes?.publishEndDate ?? null,
+          }));
         return okResult(`Found ${nominations.length} featuring nomination(s).`, {
           count: nominations.length,
+          statesQueried: [...statesToQuery],
           nominations,
         });
       },

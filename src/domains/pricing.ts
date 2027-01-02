@@ -159,6 +159,14 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
           .string()
           .default("USA")
           .describe("3-letter Apple territory code (default 'USA')."),
+        territories: z
+          .array(z.string().min(3).max(3))
+          .min(1)
+          .max(15)
+          .optional()
+          .describe(
+            "Optional list of 3-letter Apple territory codes (up to 15, e.g. ['USA', 'IND', 'GBR']) for multi-territory PPP price-point lookup in one call.",
+          ),
         nearAmount: z
           .number()
           .min(0)
@@ -174,32 +182,66 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
       },
       async handler(args, ctx) {
         const appId = await resolveAppId(args.appId, ctx);
-        const territory = (args.territory ?? "USA").toUpperCase();
+        const requestedTerritories = Array.isArray(args.territories)
+          ? Array.from(new Set(args.territories.map((t) => t.toUpperCase())))
+          : [(args.territory ?? "USA").toUpperCase()];
         const nearAmount = args.nearAmount;
         const nearCount = args.nearCount ?? 10;
         const client = ctx.getClient();
 
-        const page = await client.paginate({
-          path: `/v1/apps/${appId}/appPricePoints`,
-          query: { "filter[territory]": territory, limit: 200 },
-          maxItems: 1000,
-          maxPages: 10,
-          maxChars: 250_000,
-        });
+        const perTerritory = await Promise.all(
+          requestedTerritories.map(async (terr) => {
+            const page = await client.paginate({
+              path: `/v1/apps/${appId}/appPricePoints`,
+              query: {
+                "filter[territory]": terr,
+                "fields[appPricePoints]": "customerPrice,proceeds",
+                limit: 200,
+              },
+              maxItems: 1200,
+              maxPages: 10,
+              maxChars: 500_000,
+            });
+            const parsed = page.items.map((p) => ({
+              id: p.id,
+              territory: terr,
+              customerPrice: Number.parseFloat(String(p.attributes?.customerPrice ?? "0")),
+              proceeds: p.attributes?.proceeds
+                ? Number.parseFloat(String(p.attributes.proceeds))
+                : undefined,
+            }));
+            return {
+              territory: terr,
+              totalAvailableTiers: parsed.length,
+              truncatedBy: page.truncatedBy ?? null,
+              pricePoints: narrowPricePointsByAmount(parsed, nearAmount, nearCount),
+            };
+          }),
+        );
 
-        const parsed = page.items.map((p) => ({
-          id: p.id,
-          territory,
-          customerPrice: Number.parseFloat(String(p.attributes?.customerPrice ?? "0")),
-          proceeds: p.attributes?.proceeds
-            ? Number.parseFloat(String(p.attributes.proceeds))
-            : undefined,
-        }));
+        const only = perTerritory[0];
+        if (perTerritory.length === 1 && only) {
+          return okResult(
+            `Showing ${only.pricePoints.length} of ${only.totalAvailableTiers} valid app price points in ${only.territory}${nearAmount !== undefined ? ` nearest ${nearAmount}` : ""}${only.truncatedBy ? ` (truncated by ${only.truncatedBy})` : ""}.`,
+            {
+              appId,
+              territory: only.territory,
+              totalAvailableTiers: only.totalAvailableTiers,
+              truncatedBy: only.truncatedBy,
+              pricePoints: only.pricePoints,
+            },
+          );
+        }
 
-        const narrowed = narrowPricePointsByAmount(parsed, nearAmount, nearCount);
+        const byTerritory: Record<string, (typeof perTerritory)[number]> = {};
+        for (const entry of perTerritory) byTerritory[entry.territory] = entry;
         return okResult(
-          `Showing ${narrowed.length} of ${parsed.length} valid app price points in ${territory}${nearAmount !== undefined ? ` nearest ${nearAmount}` : ""}.`,
-          { appId, territory, totalAvailableTiers: parsed.length, pricePoints: narrowed },
+          `Loaded app price points across ${perTerritory.length} territories (${requestedTerritories.join(", ")}).`,
+          {
+            appId,
+            territories: requestedTerritories,
+            byTerritory,
+          },
         );
       },
     }),

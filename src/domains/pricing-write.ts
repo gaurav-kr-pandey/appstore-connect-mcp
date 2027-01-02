@@ -11,6 +11,14 @@ const appManualPriceSchema = z.object({
     .string()
     .min(1)
     .describe("Apple App Price Point ID (from asc_list_app_price_points)."),
+  territory: z
+    .string()
+    .min(3)
+    .max(3)
+    .optional()
+    .describe(
+      "Optional 3-letter Apple territory code (e.g. 'IND', 'BRA') for multi-territory PPP manual price overrides.",
+    ),
   startDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date.")
@@ -77,11 +85,20 @@ export function createPricingWriteTools(): RegisteredToolSpec[] {
         const baseTerritory = (args.baseTerritory ?? "USA").toUpperCase();
         const manualPrices = args.manualPrices;
 
-        if (!manualPrices.some((p) => !p.startDate)) {
+        const hasBaseBaseline = manualPrices.some(
+          (p) => !p.startDate && (!p.territory || p.territory.toUpperCase() === baseTerritory),
+        );
+        if (!hasBaseBaseline) {
           throw new Error(
-            "Invalid manualPrices: at least one opening baseline entry must omit startDate (Apple rejects schedules where every entry has a startDate).",
+            `Invalid manualPrices: at least one opening baseline entry for baseTerritory '${baseTerritory}' must omit startDate (Apple rejects schedules without an undated base-territory baseline).`,
           );
         }
+        const territoriesTargeted = Array.from(
+          new Set([
+            baseTerritory,
+            ...manualPrices.map((p) => (p.territory ?? baseTerritory).toUpperCase()),
+          ]),
+        );
 
         const client = ctx.getClient();
         let inflightWarning: string | null = null;
@@ -148,7 +165,14 @@ export function createPricingWriteTools(): RegisteredToolSpec[] {
           confirm: args.confirm,
           reason: args.reason,
           auditLogger: ctx.auditLogger,
-          preview: () => ({ appId, baseTerritory, manualPrices, inflightWarning, body }),
+          preview: () => ({
+            appId,
+            baseTerritory,
+            territoriesTargeted,
+            manualPrices,
+            inflightWarning,
+            body,
+          }),
           execute: async () => {
             const doc = await client.post<JsonApiDocument<JsonApiResource>>(
               "/v1/appPriceSchedules",
@@ -158,6 +182,7 @@ export function createPricingWriteTools(): RegisteredToolSpec[] {
               id: doc.data?.id ?? appId,
               appId,
               baseTerritory,
+              territoriesTargeted,
               priceCount: manualPrices.length,
               inflightWarning,
             };

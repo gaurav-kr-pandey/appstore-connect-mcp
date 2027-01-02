@@ -141,6 +141,12 @@ export function createApiEscapeHatchTools(): RegisteredToolSpec[] {
             "Relative API path starting with /v1/-/v4/ (e.g. '/v1/apps'). Omit if passing cursor.",
           ),
         query: queryRecordSchema,
+        queryString: z
+          .string()
+          .optional()
+          .describe(
+            "Optional raw URL query string alternative (e.g. 'filter[locale]=en-US&limit=20') for MCP clients that quote bracketed JSON keys.",
+          ),
         paginate: z
           .boolean()
           .optional()
@@ -191,13 +197,27 @@ export function createApiEscapeHatchTools(): RegisteredToolSpec[] {
           }
         }
 
+        const mergedQuery: Record<
+          string,
+          string | number | boolean | readonly (string | number)[] | undefined
+        > = {
+          ...((args.query as Record<
+            string,
+            string | number | boolean | readonly (string | number)[] | undefined
+          >) ?? {}),
+        };
+        if (typeof args.queryString === "string" && args.queryString.trim()) {
+          const parsedParams = new URLSearchParams(args.queryString.trim().replace(/^\?/, ""));
+          parsedParams.forEach((v, k) => {
+            mergedQuery[k] = v;
+          });
+        }
+        const effectiveQuery = Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined;
+
         if (args.paginate || cursor) {
           const result = await client.paginate({
             path: path ?? "/v1/apps",
-            query: args.query as Record<
-              string,
-              string | number | boolean | readonly (string | number)[] | undefined
-            >,
+            query: effectiveQuery,
             maxItems: (args.maxItems as number | undefined) ?? 200,
             maxChars: ctx.config.maxResponseChars,
             cursorUrl: cursor,
@@ -215,13 +235,7 @@ export function createApiEscapeHatchTools(): RegisteredToolSpec[] {
           );
         }
 
-        const doc = await client.get(
-          path as string,
-          args.query as Record<
-            string,
-            string | number | boolean | readonly (string | number)[] | undefined
-          >,
-        );
+        const doc = await client.get(path as string, effectiveQuery);
         return okResult(`GET ${path} succeeded.`, { response: doc });
       },
     },

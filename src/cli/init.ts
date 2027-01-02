@@ -418,7 +418,7 @@ export async function runInitCli(argv: string[] = process.argv.slice(3)): Promis
     if (isInteractiveTty) {
       const tsAns = (
         await rl.question(
-          "Toolsets: [1] Core 39 tools (recommended, fast context)  [2] All 72 tools (adds Media/IAP/Pricing/Sales) [1]: ",
+          "Toolsets: [1] Core 39 tools (recommended, fast context)  [2] All 76 tools (adds Media/IAP/Pricing/Sales) [1]: ",
         )
       ).trim();
       if (tsAns === "2" || tsAns.toLowerCase() === "all") {

@@ -63,7 +63,7 @@ const MAX_GET_RETRIES = 3;
 const MAX_CHUNK_PUT_RETRIES = 3;
 const INITIAL_RETRY_DELAY_MS = 800;
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const DEFAULT_MAX_REQUESTS_PER_MINUTE = 50;
+const DEFAULT_MAX_REQUESTS_PER_MINUTE = 120;
 const DEFAULT_LOW_QUOTA_THRESHOLD = 100;
 const DEFAULT_CRITICAL_QUOTA_THRESHOLD = 25;
 const LOW_QUOTA_PACING_MS = 400;
@@ -124,8 +124,11 @@ function buildQueryString(
 ): string {
   if (!query) return "";
   const params = new URLSearchParams();
-  for (const [key, val] of Object.entries(query)) {
+  for (const [rawKey, val] of Object.entries(query)) {
     if (val === undefined) continue;
+    // Strip accidental outer quotes injected by strict MCP client JSON marshalers around bracketed keys (e.g. '"filter[state]"')
+    const key = rawKey.trim().replace(/^["'](.*)["']$/, "$1");
+    if (!key) continue;
     if (Array.isArray(val)) {
       params.set(key, val.map(String).join(","));
     } else {

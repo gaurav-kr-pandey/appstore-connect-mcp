@@ -4,6 +4,30 @@ All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented i
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-02
+
+### Fixed (Live Apple App Store Connect API Verification)
+
+- **Featuring Nominations Default Query (`src/domains/growth.ts`):** `asc_list_nominations` now queries Apple's valid single-state values (`DRAFT`, `SUBMITTED`, `ARCHIVED`) in parallel and deduplicates when `state` is omitted instead of calling `/v1/nominations` without the required `filter[state]` parameter (resolving live `HTTP 400 PARAMETER_ERROR.REQUIRED`).
+- **ASO Search Keywords Locale Filter (`src/domains/apps.ts`):** `asc_get_aso_catalog` now resolves the app's `primaryLocale` (or explicit `locale`) and forwards `filter[locale]` and `filter[platform]` to `/v1/apps/{id}/searchKeywords` (resolving live `HTTP 400` on `searchKeywords`).
+- **Full Price-Point Tier Retrieval (`src/domains/iap.ts`, `src/domains/pricing.ts`):** `asc_list_app_price_points` and `asc_list_iap_price_points` now use sparse fieldsets (`fields[...]=customerPrice,proceeds`) and raised pagination ceilings (`maxItems: 1200, maxChars: 500_000`) so all ~800–900 Apple price tiers are scanned before narrowing around `nearAmount` without premature `maxChars` truncation.
+- **Review Submission Item Hydration (`src/domains/reviews.ts`, `src/domains/reviews-write.ts`):** Hydrates `/v1/reviewSubmissions/{id}/items` (including `appStoreVersion`, `inAppPurchaseVersion`, `subscriptionVersion`, `appEvent`, and `appCustomProductPageVersion`) so bundled target IDs are populated accurately instead of returning `null` from Apple's sparse `/v1/apps/{id}/reviewSubmissions?include=items` response.
+- **Structured Asset Spec Deep Filtering (`src/domains/media.ts`):** `asc_get_asset_specs` now deep-filters Apple OpenAPI `v4.6.1` `AppAssetLibraryRefDatum` arrays (`features`, `placementProfileGroups`, `placementTypes`, `imageSpecs`, `videoSpecs`, `displayClasses`) with platform aliases (`DESKTOP`/`MAC` -> `MAC_PROFILE`, `VISIONOS` -> `VISION_PRO_PROFILE`, `TVOS` -> `TV_PROFILE`) and optional `deviceGroup`.
+- **Quoted Bracket Query Keys & Raw `queryString` (`src/client/http.ts`, `src/domains/api.ts`):** `buildQueryString()` normalizes accidentally quoted bracket keys (e.g. `'"filter[locale]"'`) and `asc_api_get` accepts an optional raw `queryString` parameter alongside `query`.
+- **Configurable Burst Rate Limit (`src/client/http.ts`, `src/config.ts`, `src/server.ts`):** Raised the default client-side 60s rolling burst ceiling from `30` to `120` requests/min (configurable via `ASC_MAX_REQUESTS_PER_MINUTE`, range `10..600`) while retaining Apple `X-Rate-Limit` dynamic low-quota pacing — eliminating 25s+ artificial stalls during full 35-tool audits.
+
+### Added (76 Total Tools: 35 Read-Only + 41 Guarded Write; 39 Default `<= 40` Budget)
+
+- **Batch IAP Localization Sync (`asc_sync_iap_localizations`, `iap` toolset):** Upserts 1..N In-App Purchase localizations with `dryRun` diff preview, progress reporting, and per-locale error isolation.
+- **Promoted IAP 1024x1024 Artwork Upload (`asc_upload_iap_promotional_image`, `iap` toolset):** Pure-JS local validation of `1024x1024` dimensions and opaque RGB (zero alpha), chunked presigned `PUT` upload, MD5 commit, and state polling on `/v1/inAppPurchaseImages`.
+- **Promoted IAP Storefront Reordering (`asc_reorder_promoted_iaps`, `iap` toolset):** Sets exact storefront display order via `PATCH /v1/apps/{id}/relationships/promotedPurchases`.
+- **Analytics Bootstrap (`asc_create_analytics_report_request`, `growth` toolset):** Creates `ONGOING` (with idempotent active-request pre-check) or `ONE_TIME_SNAPSHOT` App Store Connect Analytics report requests.
+- **Workflow Ergonomics:**
+  - `asc_update_app_info` now supports `filePath` to batch-load App Name, Subtitle, and Privacy Policy URL directly from a local JSON locale pack.
+  - `asc_create_and_submit_review` accepts `inAppPurchaseIds` alongside `inAppPurchaseVersionIds`, auto-resolving each numeric IAP ID to its API 4.4.1 `inAppPurchaseVersionId`.
+  - `asc_list_iap_price_points` and `asc_list_app_price_points` support optional multi-territory `territories` batch lookups (up to 15 territories in one call), paired with `territory` tagging and base-territory baseline validation on `asc_set_iap_price_schedule` and `asc_update_app_price_schedule`.
+- **Opt-in Live Read-Only Smoke Test (`npm run test:live-readonly`):** Added `scripts/test-live-readonly.mjs` (`ASC_LIVE_TEST=1`) to verify all 35 read-only tools, 2 resources, 5 prompts, and live Apple invariants with zero hardcoded PII.
+
 ## [1.1.0] - 2027-01-02
 
 ### Fixed, Hardened & Optimized

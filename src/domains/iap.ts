@@ -244,6 +244,14 @@ export function createIapReadTools(): RegisteredToolSpec[] {
           .string()
           .default("USA")
           .describe("3-letter Apple territory code (default 'USA')."),
+        territories: z
+          .array(z.string().min(3).max(3))
+          .min(1)
+          .max(15)
+          .optional()
+          .describe(
+            "Optional list of 3-letter Apple territory codes (up to 15, e.g. ['USA', 'IND', 'GBR']) for multi-territory PPP price-point lookup in one call.",
+          ),
         nearAmount: z
           .number()
           .min(0)
@@ -261,32 +269,66 @@ export function createIapReadTools(): RegisteredToolSpec[] {
       },
       async handler(args, ctx) {
         const iapId = String(args.iapId);
-        const territory = String(args.territory ?? "USA").toUpperCase();
+        const requestedTerritories = Array.isArray(args.territories)
+          ? Array.from(new Set((args.territories as string[]).map((t) => t.toUpperCase())))
+          : [String(args.territory ?? "USA").toUpperCase()];
         const nearAmount = args.nearAmount as number | undefined;
         const nearCount = (args.nearCount as number | undefined) ?? 10;
         const client = ctx.getClient();
 
-        const page = await client.paginate({
-          path: `/v2/inAppPurchases/${iapId}/pricePoints`,
-          query: { "filter[territory]": territory, limit: 200 },
-          maxItems: 1000,
-          maxPages: 10,
-          maxChars: 250_000,
-        });
+        const perTerritory = await Promise.all(
+          requestedTerritories.map(async (terr) => {
+            const page = await client.paginate({
+              path: `/v2/inAppPurchases/${iapId}/pricePoints`,
+              query: {
+                "filter[territory]": terr,
+                "fields[inAppPurchasePricePoints]": "customerPrice,proceeds",
+                limit: 200,
+              },
+              maxItems: 1200,
+              maxPages: 10,
+              maxChars: 500_000,
+            });
+            const parsed = page.items.map((p) => ({
+              id: p.id,
+              territory: terr,
+              customerPrice: Number.parseFloat(String(p.attributes?.customerPrice ?? "0")),
+              proceeds: p.attributes?.proceeds
+                ? Number.parseFloat(String(p.attributes.proceeds))
+                : undefined,
+            }));
+            return {
+              territory: terr,
+              totalAvailableTiers: parsed.length,
+              truncatedBy: page.truncatedBy ?? null,
+              pricePoints: narrowPricePointsByAmount(parsed, nearAmount, nearCount),
+            };
+          }),
+        );
 
-        const parsed = page.items.map((p) => ({
-          id: p.id,
-          territory,
-          customerPrice: Number.parseFloat(String(p.attributes?.customerPrice ?? "0")),
-          proceeds: p.attributes?.proceeds
-            ? Number.parseFloat(String(p.attributes.proceeds))
-            : undefined,
-        }));
+        const only = perTerritory[0];
+        if (perTerritory.length === 1 && only) {
+          return okResult(
+            `Showing ${only.pricePoints.length} of ${only.totalAvailableTiers} valid IAP price points in ${only.territory}${nearAmount !== undefined ? ` nearest ${nearAmount}` : ""}${only.truncatedBy ? ` (truncated by ${only.truncatedBy})` : ""}.`,
+            {
+              iapId,
+              territory: only.territory,
+              totalAvailableTiers: only.totalAvailableTiers,
+              truncatedBy: only.truncatedBy,
+              pricePoints: only.pricePoints,
+            },
+          );
+        }
 
-        const narrowed = narrowPricePointsByAmount(parsed, nearAmount, nearCount);
+        const byTerritory: Record<string, (typeof perTerritory)[number]> = {};
+        for (const entry of perTerritory) byTerritory[entry.territory] = entry;
         return okResult(
-          `Showing ${narrowed.length} of ${parsed.length} valid IAP price points in ${territory}${nearAmount !== undefined ? ` nearest ${nearAmount}` : ""}.`,
-          { iapId, territory, totalAvailableTiers: parsed.length, pricePoints: narrowed },
+          `Loaded IAP price points across ${perTerritory.length} territories (${requestedTerritories.join(", ")}).`,
+          {
+            iapId,
+            territories: requestedTerritories,
+            byTerritory,
+          },
         );
       },
     },

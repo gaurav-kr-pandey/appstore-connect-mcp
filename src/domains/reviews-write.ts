@@ -47,6 +47,12 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
           .array(z.string().min(1))
           .optional()
           .describe("Optional API 4.4.1 In-App Purchase Version IDs to bundle in this submission."),
+        inAppPurchaseIds: z
+          .array(z.string().min(1))
+          .optional()
+          .describe(
+            "Optional numeric In-App Purchase v2 IDs; automatically resolved to their active API 4.4.1 inAppPurchaseVersionId via /v2/inAppPurchases/{id}?include=versions.",
+          ),
         subscriptionVersionIds: z
           .array(z.string().min(1))
           .optional()
@@ -68,9 +74,39 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
       async handler(args, ctx) {
         const appId = await resolveAppId(args.appId as string | undefined, ctx);
         const versionId = String(args.versionId);
-        const iapVersionIds = (args.inAppPurchaseVersionIds as string[] | undefined) ?? [];
+        const explicitIapVersionIds = (args.inAppPurchaseVersionIds as string[] | undefined) ?? [];
+        const rawIapIds = (args.inAppPurchaseIds as string[] | undefined) ?? [];
         const subVersionIds = (args.subscriptionVersionIds as string[] | undefined) ?? [];
         const client = ctx.getClient();
+
+        // Auto-resolve numeric inAppPurchaseIds -> active API 4.4.1 inAppPurchaseVersionIds
+        const resolvedIapVersionIds = new Set<string>(explicitIapVersionIds);
+        const resolvedIapMap: Array<{ iapId: string; inAppPurchaseVersionId: string }> = [];
+        for (const iapId of rawIapIds) {
+          const iapDoc = await client.get<JsonApiDocument<JsonApiResource>>(
+            `/v2/inAppPurchases/${iapId}`,
+            { include: "versions", "limit[versions]": 20 },
+          );
+          const versionRefs =
+            (iapDoc.data?.relationships?.versions?.data as Array<{ id: string }> | undefined) ?? [];
+          const includedVers = (iapDoc.included ?? []).filter(
+            (inc) => inc.type === "inAppPurchaseVersions",
+          );
+          const preferredVer =
+            includedVers.find((v) => {
+              const st = String(v.attributes?.state ?? "");
+              return st === "READY_TO_SUBMIT" || st === "PREPARE_FOR_SUBMISSION";
+            }) ?? includedVers[0];
+          const resolvedVerId = preferredVer?.id ?? versionRefs[0]?.id;
+          if (!resolvedVerId) {
+            throw new Error(
+              `Could not resolve an API 4.4.1 inAppPurchaseVersionId for IAP '${iapId}'. Ensure the IAP is configured (run asc_diagnose_iap_readiness) or pass inAppPurchaseVersionIds explicitly.`,
+            );
+          }
+          resolvedIapVersionIds.add(resolvedVerId);
+          resolvedIapMap.push({ iapId, inAppPurchaseVersionId: resolvedVerId });
+        }
+        const iapVersionIds = Array.from(resolvedIapVersionIds);
 
         // Pre-Submission Policy Gate (FR-03.6)
         const [verDoc, infosDoc, promosRes] = await Promise.all([
@@ -284,6 +320,7 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
             versionState,
             attachedBuildId,
             inAppPurchaseVersionIds: iapVersionIds,
+            ...(resolvedIapMap.length > 0 ? { resolvedInAppPurchases: resolvedIapMap } : {}),
             subscriptionVersionIds: subVersionIds,
             policyGatePassed: true,
             policyWarnings: lint.warningCount,
@@ -316,8 +353,26 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
                     (draft.relationships?.items?.data as Array<{ id: string }> | undefined) ?? []
                   ).map((r) => r.id),
                 );
-                for (const inc of openSubsDoc.included ?? []) {
-                  if (inc.type !== "reviewSubmissionItems" || !itemIds.has(inc.id)) continue;
+                // Apple omits relationship data on included reviewSubmissionItems from /v1/apps/{id}/reviewSubmissions.
+                // Query /v1/reviewSubmissions/{draftId}/items directly to hydrate attached target IDs reliably.
+                const hydratedItemsDoc = await client
+                  .get<JsonApiDocument<JsonApiResource[]>>(
+                    `/v1/reviewSubmissions/${draft.id}/items`,
+                    {
+                      include: "appStoreVersion,inAppPurchaseVersion,subscriptionVersion",
+                      limit: 50,
+                    },
+                  )
+                  .catch(() => null);
+                const itemResources =
+                  hydratedItemsDoc &&
+                  Array.isArray(hydratedItemsDoc.data) &&
+                  hydratedItemsDoc.data.length > 0
+                    ? hydratedItemsDoc.data
+                    : (openSubsDoc.included ?? []).filter(
+                        (inc) => inc.type === "reviewSubmissionItems" && itemIds.has(inc.id),
+                      );
+                for (const inc of itemResources) {
                   const av = (
                     inc.relationships?.appStoreVersion?.data as { id?: string } | undefined
                   )?.id;

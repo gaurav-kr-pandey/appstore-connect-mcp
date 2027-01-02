@@ -134,7 +134,7 @@ describe("Bundled Apple OpenAPI index & path validator", () => {
 describe("Tool Registry: invariants, toolsets & description drift pin", () => {
   it("enforces static readOnlyHint === !isWrite invariant on all registered tools", () => {
     const allSpecs = collectAllToolSpecs();
-    expect(allSpecs).toHaveLength(72);
+    expect(allSpecs).toHaveLength(76);
 
     const names = allSpecs.map((s) => s.name);
     expect(new Set(names).size).toBe(allSpecs.length);
@@ -182,7 +182,7 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
     );
   });
 
-  it("pins exact 72-tool catalog names & strict read/write separation", () => {
+  it("pins exact 76-tool catalog names & strict read/write separation", () => {
     const catalog = collectAllToolSpecs().map((s) => ({
       name: s.name,
       toolset: s.toolset,
@@ -300,6 +300,14 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
       },
       { name: "asc_upsert_promoted_iap", toolset: "iap", isWrite: true, readOnlyHint: false },
       { name: "asc_delete_promoted_iap", toolset: "iap", isWrite: true, readOnlyHint: false },
+      { name: "asc_sync_iap_localizations", toolset: "iap", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_upload_iap_promotional_image",
+        toolset: "iap",
+        isWrite: true,
+        readOnlyHint: false,
+      },
+      { name: "asc_reorder_promoted_iaps", toolset: "iap", isWrite: true, readOnlyHint: false },
       // pricing (3)
       {
         name: "asc_get_pricing_and_availability",
@@ -388,6 +396,12 @@ describe("Tool Registry: invariants, toolsets & description drift pin", () => {
         readOnlyHint: false,
       },
       { name: "asc_upsert_nomination", toolset: "growth", isWrite: true, readOnlyHint: false },
+      {
+        name: "asc_create_analytics_report_request",
+        toolset: "growth",
+        isWrite: true,
+        readOnlyHint: false,
+      },
       // api (4)
       { name: "asc_api_search", toolset: "api", isWrite: false, readOnlyHint: true },
       { name: "asc_api_describe", toolset: "api", isWrite: false, readOnlyHint: true },
@@ -1446,13 +1460,17 @@ describe("End-to-end tool behaviors (mocked ASC API)", () => {
     );
     expect(acc.count).toBe(1);
 
-    // Zero-arg asc_list_nominations MUST send required filter[state]
+    // Zero-arg asc_list_nominations MUST query single valid filter[state] values (Apple rejects comma-separated states)
     const noms = parseToolPayload(
       await byName("asc_list_nominations").handler({}, context, noopProgress),
     );
     expect(noms.count).toBe(1);
-    const nomReq = observedRequests.find((r) => r.path === "/v1/nominations");
-    expect(nomReq?.search.get("filter[state]")).toBe("DRAFT,SUBMITTED,ARCHIVED");
+    const nomReqs = observedRequests.filter((r) => r.path === "/v1/nominations");
+    expect(nomReqs.map((r) => r.search.get("filter[state]")).sort()).toEqual([
+      "ARCHIVED",
+      "DRAFT",
+      "SUBMITTED",
+    ]);
 
     // asc_list_promoted_iaps MUST NOT send invalid promotionImages include
     const promos = parseToolPayload(

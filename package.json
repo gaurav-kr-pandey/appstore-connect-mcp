@@ -1,6 +1,6 @@
 {
   "name": "@gaurav-kr-pandey/appstore-connect-mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Security-hardened, policy-aware Model Context Protocol (MCP) server for Apple App Store Connect API v1-v4.6+ with one-call store audits, App Review guardrails, OpenAPI escape hatch, and prompt-injection defense.",
   "license": "Apache-2.0",
   "type": "module",
@@ -65,6 +65,7 @@
     "test:reliability": "node scripts/test-reliability-soak.mjs",
     "test:pack": "node scripts/test-cleanroom-pack.mjs",
     "test:inspector": "node scripts/test-mcp-inspector.mjs",
+    "test:live-readonly": "node scripts/test-live-readonly.mjs",
     "update:openapi": "tsx scripts/update-openapi.ts",
     "check:openapi": "tsx scripts/generate-openapi-index.ts --check",
     "check:pii": "node scripts/check-public-hygiene.mjs",

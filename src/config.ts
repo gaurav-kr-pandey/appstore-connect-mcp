@@ -49,6 +49,7 @@ export interface ServerConfig {
   readOnly: boolean;
   policyConfigPath?: string;
   maxResponseChars: number;
+  maxRequestsPerMinute: number;
   auditLogPath: string;
   debug: boolean;
   baseUrl: string;
@@ -235,6 +236,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       ? expandHome(env.ASC_POLICY_CONFIG_PATH)
       : undefined,
     maxResponseChars: parsePositiveInt(env.ASC_MAX_RESPONSE_CHARS, 80_000, 4_000, 500_000),
+    maxRequestsPerMinute: parsePositiveInt(env.ASC_MAX_REQUESTS_PER_MINUTE, 120, 10, 600),
     auditLogPath,
     debug: parseBoolEnv(env.ASC_DEBUG),
     baseUrl,

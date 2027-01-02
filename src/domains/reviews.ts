@@ -41,7 +41,7 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
           `/v1/apps/${appId}/reviewSubmissions`,
           {
             "filter[platform]": args.platform as string | undefined,
-            include: "items",
+            include: "items,appStoreVersionForReview",
             "limit[items]": 50,
             limit: (args.limit as number | undefined) ?? 10,
           },
@@ -52,9 +52,56 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
           if (inc.type === "reviewSubmissionItems") itemMap.set(inc.id, inc);
         }
 
-        const submissions = (Array.isArray(doc.data) ? doc.data : []).map((sub) => {
+        const rawSubs = Array.isArray(doc.data) ? doc.data : [];
+        // Apple's /v1/apps/{id}/reviewSubmissions?include=items omits relationship data on included reviewSubmissionItems.
+        // Hydrate item relationship linkage on the latest submissions (bounded to 5) when included items lack target IDs.
+        const subsNeedingHydration = rawSubs
+          .filter((sub) => {
+            const refs =
+              (sub.relationships?.items?.data as Array<{ id: string }> | undefined) ?? [];
+            return refs.some((ref) => {
+              const it = itemMap.get(ref.id);
+              const rels = it?.relationships;
+              return !(
+                rels?.appStoreVersion?.data ||
+                rels?.inAppPurchaseVersion?.data ||
+                rels?.inAppPurchase?.data ||
+                rels?.subscriptionVersion?.data ||
+                rels?.appEvent?.data ||
+                rels?.appCustomProductPageVersion?.data
+              );
+            });
+          })
+          .slice(0, 5);
+
+        if (subsNeedingHydration.length > 0) {
+          await Promise.allSettled(
+            subsNeedingHydration.map(async (sub) => {
+              const itemsDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
+                `/v1/reviewSubmissions/${sub.id}/items`,
+                {
+                  include:
+                    "appStoreVersion,inAppPurchaseVersion,subscriptionVersion,appEvent,appCustomProductPageVersion",
+                  limit: 50,
+                },
+              );
+              for (const hydrated of Array.isArray(itemsDoc.data) ? itemsDoc.data : []) {
+                itemMap.set(hydrated.id, hydrated);
+              }
+            }),
+          );
+        }
+
+        const submissions = rawSubs.map((sub) => {
           const itemRefs =
             (sub.relationships?.items?.data as Array<{ id: string }> | undefined) ?? [];
+          const versionForReviewId =
+            (
+              sub.relationships?.appStoreVersionForReview?.data as
+                | { id?: string }
+                | null
+                | undefined
+            )?.id ?? null;
           const items = itemRefs.map((ref) => {
             const it = itemMap.get(ref.id);
             const iapVersionId =
@@ -91,6 +138,7 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
             platform: sub.attributes?.platform,
             state: sub.attributes?.state,
             submittedDate: sub.attributes?.submittedDate ?? null,
+            appStoreVersionForReviewId: versionForReviewId,
             itemCount: items.length,
             items,
             portalUrl: `https://appstoreconnect.apple.com/apps/${appId}/distribution/reviewsubmissions/details/${sub.id}`,

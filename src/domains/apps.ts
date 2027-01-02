@@ -89,6 +89,13 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
           .enum(["IOS", "MAC_OS", "TV_OS", "VISION_OS"])
           .optional()
           .describe("Platform filter for App Categories catalog (default from policy or MAC_OS)."),
+        locale: z
+          .string()
+          .min(2)
+          .optional()
+          .describe(
+            "Locale for /searchKeywords (defaults to app's primaryLocale or 'en-US'; Apple requires filter[locale]).",
+          ),
         includeCategories: z
           .boolean()
           .optional()
@@ -103,6 +110,16 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
         const includeCategories = (args.includeCategories as boolean | undefined) ?? true;
         const client = ctx.getClient();
 
+        let locale = (args.locale as string | undefined)?.trim();
+        if (!locale) {
+          const appMeta = await client
+            .get<JsonApiDocument<JsonApiResource>>(`/v1/apps/${appId}`, {
+              "fields[apps]": "primaryLocale",
+            })
+            .catch(() => null);
+          locale = (appMeta?.data?.attributes?.primaryLocale as string | undefined) || "en-US";
+        }
+
         const [categoriesRes, tagsRes, keywordsRes] = await Promise.allSettled([
           includeCategories
             ? client.get<JsonApiDocument<JsonApiResource[]>>("/v1/appCategories", {
@@ -114,8 +131,10 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
             limit: 100,
           }),
           // Note: Apple's appKeywords resource has no attributes (the ID itself is the keyword).
-          // Do not pass sparse fieldsets on appKeywords.
+          // Apple requires filter[locale] on /v1/apps/{id}/searchKeywords.
           client.get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/searchKeywords`, {
+            "filter[locale]": locale,
+            "filter[platform]": platform,
             limit: 100,
           }),
         ]);
@@ -143,10 +162,11 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
             : [];
 
         return okResult(
-          `ASO catalog for app ${appId} (${platform}): ${categories.length} categories, ${appTags.length} appTags, ${searchKeywords.length} searchKeywords.`,
+          `ASO catalog for app ${appId} (${platform}, ${locale}): ${categories.length} categories, ${appTags.length} appTags, ${searchKeywords.length} searchKeywords.`,
           {
             appId,
             platform,
+            locale,
             categories,
             appTags,
             searchKeywords,
