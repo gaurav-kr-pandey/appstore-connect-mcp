@@ -75,6 +75,12 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
       },
       inputSchema: {
         appId: z.string().optional().describe("App Store Connect app ID."),
+        platform: z
+          .enum(["IOS", "MAC_OS", "TV_OS", "VISION_OS"])
+          .optional()
+          .describe(
+            "Optional platform filter (disambiguates multi-platform apps sharing an appId).",
+          ),
         version: z
           .string()
           .optional()
@@ -100,10 +106,12 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
         const client = ctx.getClient();
         const doc = await client.get<JsonApiDocument<JsonApiResource[]>>("/v1/builds", {
           "filter[app]": appId,
+          "filter[preReleaseVersion.platform]": args.platform as string | undefined,
           "filter[preReleaseVersion.version]": args.version as string | undefined,
           "filter[version]": args.buildNumber as string | undefined,
           "filter[processingState]": args.processingState as string | undefined,
           include: "preReleaseVersion,buildBetaDetail,buildBundles",
+          "limit[buildBundles]": 20,
           sort: "-uploadedDate",
           limit: (args.limit as number | undefined) ?? 10,
         });
@@ -135,6 +143,12 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
       },
       inputSchema: {
         appId: z.string().optional().describe("App Store Connect app ID."),
+        platform: z
+          .enum(["IOS", "MAC_OS", "TV_OS", "VISION_OS"])
+          .optional()
+          .describe(
+            "Optional platform filter (recommended for multi-platform apps sharing an appId).",
+          ),
         version: z.string().min(1).describe("Marketing version string (e.g. '1.0.2')."),
         buildNumber: z
           .string()
@@ -171,9 +185,11 @@ export function createTestFlightReadTools(): RegisteredToolSpec[] {
           attempt += 1;
           const doc = await client.get<JsonApiDocument<JsonApiResource[]>>("/v1/builds", {
             "filter[app]": appId,
+            "filter[preReleaseVersion.platform]": args.platform as string | undefined,
             "filter[preReleaseVersion.version]": version,
             "filter[version]": buildNumber,
             include: "preReleaseVersion,buildBetaDetail,buildBundles",
+            "limit[buildBundles]": 20,
             limit: 5,
           });
 

@@ -91,6 +91,20 @@ function escapeRegex(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * Builds a Unicode- and symbol-safe token-boundary regex so terms containing non-ASCII letters
+ * or punctuation (e.g. "Übersetzung", "C++", ".NET") match cleanly without false substrings.
+ */
+function buildTermBoundaryRegex(term: string): RegExp {
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(term)}(?![\\p{L}\\p{N}])`, "iu");
+}
+
+const COMPILED_APPLE_TRADEMARKS: ReadonlyArray<{ tm: string; regex: RegExp }> =
+  APPLE_TRADEMARKS.map((tm) => ({
+    tm,
+    regex: buildTermBoundaryRegex(tm),
+  }));
+
 function tokenizeKeywords(raw: string): string[] {
   return raw
     .split(",")
@@ -128,6 +142,14 @@ export function lintLocaleMetadata(
 ): LintResult {
   const findings: PolicyFinding[] = [];
   const allowedTrademarks = new Set(policy.allowedAppleTrademarks.map((t) => t.toLowerCase()));
+  const compiledCompetitors = policy.competitorKeywords.map((comp) => ({
+    comp,
+    regex: buildTermBoundaryRegex(comp),
+  }));
+  const compiledTypos = policy.forbiddenBrandTypos.map((typo) => ({
+    typo,
+    regex: buildTermBoundaryRegex(typo),
+  }));
 
   for (const item of locales) {
     const loc = item.locale;
@@ -154,10 +176,9 @@ export function lintLocaleMetadata(
       for (const field of ["name", "subtitle"] as const) {
         const value = item[field];
         if (!value) continue;
-        for (const tm of APPLE_TRADEMARKS) {
+        for (const { tm, regex } of COMPILED_APPLE_TRADEMARKS) {
           if (allowedTrademarks.has(tm)) continue;
-          const re = new RegExp(`\\b${escapeRegex(tm)}\\b`, "i");
-          const match = value.match(re);
+          const match = value.match(regex);
           if (match) {
             findings.push({
               severity: "error",
@@ -174,13 +195,12 @@ export function lintLocaleMetadata(
     }
 
     // 3. Guideline 5.2.1 — Competitor Trademarks
-    if (policy.competitorKeywords.length > 0) {
+    if (compiledCompetitors.length > 0) {
       for (const field of ["name", "subtitle", "keywords"] as const) {
         const value = item[field];
         if (!value) continue;
-        for (const comp of policy.competitorKeywords) {
-          const re = new RegExp(`\\b${escapeRegex(comp)}\\b`, "i");
-          const match = value.match(re);
+        for (const { regex } of compiledCompetitors) {
+          const match = value.match(regex);
           if (match) {
             findings.push({
               severity: "error",
@@ -213,14 +233,13 @@ export function lintLocaleMetadata(
               matched: match[0],
               message: `Found ${pat.label} ('${match[0]}') in ${field}. Apple prohibits price, 'free', 'trial', or discount references outside Description/in-app paywalls.`,
             });
-            break;
           }
         }
       }
     }
 
     // 5. Forbidden / deprecated brand spelling typos
-    if (policy.forbiddenBrandTypos.length > 0) {
+    if (compiledTypos.length > 0) {
       for (const field of [
         "name",
         "subtitle",
@@ -231,9 +250,8 @@ export function lintLocaleMetadata(
       ] as const) {
         const value = item[field];
         if (!value) continue;
-        for (const typo of policy.forbiddenBrandTypos) {
-          const re = new RegExp(`\\b${escapeRegex(typo)}\\b`, "i");
-          const match = value.match(re);
+        for (const { regex } of compiledTypos) {
+          const match = value.match(regex);
           if (match) {
             findings.push({
               severity: "error",

@@ -115,6 +115,7 @@ export function createVersionsReadTools(): RegisteredToolSpec[] {
           {
             include:
               "build,appStoreVersionLocalizations,appStoreReviewDetail,appStoreVersionPhasedRelease",
+            "limit[appStoreVersionLocalizations]": 50,
           },
         );
         const v = doc.data;

@@ -4,12 +4,21 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_ENTRY = resolve(ROOT, "dist/index.js");
+const hermeticHome = mkdtempSync(join(tmpdir(), "asc-inspector-hermetic-"));
+process.on("exit", () => {
+  try {
+    rmSync(hermeticHome, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup
+  }
+});
 
 if (!existsSync(DIST_ENTRY)) {
   console.error("dist/index.js not found. Run `npm run build` before `npm run test:inspector`.");
@@ -17,7 +26,7 @@ if (!existsSync(DIST_ENTRY)) {
 }
 
 function runInspector(cliArgs, envOverrides = {}) {
-  const envPairs = [];
+  const envPairs = ["-e", `HOME=${hermeticHome}`];
   for (const [k, v] of Object.entries(envOverrides)) {
     envPairs.push("-e", `${k}=${v}`);
   }
@@ -33,7 +42,7 @@ function runInspector(cliArgs, envOverrides = {}) {
       ...cliArgs,
     ],
     {
-      cwd: ROOT,
+      cwd: hermeticHome,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 60_000,

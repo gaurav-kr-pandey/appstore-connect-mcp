@@ -4,6 +4,25 @@ All notable changes to `@gaurav-kr-pandey/appstore-connect-mcp` are documented i
 
 ## [Unreleased]
 
+## [1.1.0] - 2027-01-02
+
+### Fixed, Hardened & Optimized
+
+- **Multi-`appInfo` Editable State Selection & Relationship Scoping (`src/tools/types.ts`, `src/domains/apps-write.ts`, `src/domains/audit.ts`, `src/domains/reviews-write.ts`):**
+  - Added `resolveTargetAppInfo()` to prioritize editable/inflight `appInfos` (`PREPARE_FOR_SUBMISSION`, `REJECTED`, etc.) over locked live `READY_FOR_DISTRIBUTION` records and scope `included` `appInfoLocalizations` strictly by relationship IDs — preventing `HTTP 409 STATE_ERROR` mutations and stale-title policy linting on apps with both a live release and an inflight draft.
+- **Full JSON:API `include` Sub-Resource Pagination & 175-Territory Accuracy (`src/domains/pricing.ts`, `audit.ts`, `versions.ts`, `iap.ts`, `apps.ts`, `media.ts`, `reviews.ts`):**
+  - Added explicit `limit[<relation>]=50` across compound JSON:API queries so 39-locale apps are never silently truncated to 10 locales, paginated `asc_get_signing_inventory` across up to 200 Bundle IDs and Certificates, and added automatic `/v2/appAvailabilities/{id}/territoryAvailabilities?limit=200` follow-up so worldwide apps report all `175` available territories accurately.
+- **Multi-Platform Build Disambiguation (`src/domains/testflight.ts`, `src/domains/testflight-write.ts`):**
+  - Added `filter[preReleaseVersion.platform]` to `asc_upload_build` duplicate pre-checks and added optional `platform` filtering to `asc_list_builds` and `asc_wait_for_build` so Universal apps sharing an `appId` across iOS, macOS, tvOS, and visionOS never collide on matching `(version, buildNumber)` pairs.
+- **Pre-Submission Review Draft Reuse & Multi-Step Write Recovery (`src/domains/reviews-write.ts`, `media-write.ts`, `iap-write.ts`, `versions-write.ts`):**
+  - `asc_create_and_submit_review` now checks screenshot and App Preview `assetDeliveryState` across all version localizations, automatically reuses open `READY_FOR_REVIEW` draft `reviewSubmissions` on retry, and preserves `submissionId` + portal URL on partial submission errors.
+  - Added `WAITING_FOR_REVIEW`/`IN_REVIEW` lock pre-checks and structured recovery notes on delete-before-replace media/IAP screenshot uploads, and narrowed `asc_update_review_details` pre-fetch error handling strictly to `HTTP 404`.
+- **Non-Fatal STDIO Boot, Async Bounded Gzip, Single `401` JWT Refresh & Uploader Safety (`src/config.ts`, `src/policy/config.ts`, `src/client/http.ts`, `src/upload/chunked-uploader.ts`, `src/security/redactor.ts`, `src/policy/linter.ts`):**
+  - Malformed `.asc-policy.json` or `ASC_TOOLSETS` typos now degrade gracefully with warnings surfaced in `asc_doctor` and MCP resources instead of crashing STDIO startup.
+  - Replaced synchronous `gunzipSync` with async `64 MiB`-capped decompression, enforced manual HTTPS-verified redirect following on signed report segment downloads, added a single forced JWT refresh retry on unexpected `HTTP 401`, rejected short/truncated chunk reads and `>64 MiB` single-part buffers, added `WeakSet` cycle/`__proto__` protection in `redactSecrets()`, and upgraded the policy linter with precompiled Unicode/symbol-safe token boundaries.
+- **Partial `PATCH` Ergonomics, Zod Type Inference, Tarball Optimization & Supply-Chain Hardening:**
+  - Enabled partial `PATCH` updates on `asc_upsert_nomination` and `asc_upsert_beta_group`, added `subscriptionId` support to `asc_upsert_promoted_iap`, introduced `defineTool<TShape>` compile-time Zod inference, removed 37 redundant `.d.ts` files from `dist/` (`50` tarball files, `180.0 kB`), added reverse-tail `audit-log` parsing, included `src/cli/**` in OpenSSF Gold V8 coverage gates, isolated `HOME`/`cwd` in soak/inspector harnesses, and SHA-pinned `github/codeql-action` with `persist-credentials: false`.
+
 ## [1.0.3] - 2027-01-01
 
 ### Added & Improved

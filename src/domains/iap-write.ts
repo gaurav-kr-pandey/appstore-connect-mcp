@@ -533,6 +533,12 @@ export function createIapWriteTools(): RegisteredToolSpec[] {
           `/v2/inAppPurchases/${iapId}`,
           { include: "appStoreReviewScreenshot" },
         );
+        const iapState = String(existingDoc.data?.attributes?.state ?? "UNKNOWN");
+        if (iapState === "WAITING_FOR_REVIEW" || iapState === "IN_REVIEW") {
+          throw new Error(
+            `Cannot replace review screenshot while IAP '${iapId}' is locked in '${iapState}'. Wait for review completion or cancel the active review submission first.`,
+          );
+        }
         const existingSs = (existingDoc.included ?? []).find(
           (i) => i.type === "inAppPurchaseAppStoreReviewScreenshots",
         );
@@ -558,55 +564,65 @@ export function createIapWriteTools(): RegisteredToolSpec[] {
               await client.delete(`/v1/inAppPurchaseAppStoreReviewScreenshots/${existingSs.id}`);
             }
 
-            const reserved = await client.post<JsonApiDocument<JsonApiResource>>(
-              "/v1/inAppPurchaseAppStoreReviewScreenshots",
-              {
-                data: {
-                  type: "inAppPurchaseAppStoreReviewScreenshots",
-                  attributes: { fileName: basename(filePath), fileSize: checksums.fileSize },
-                  relationships: {
-                    inAppPurchaseV2: { data: { type: "inAppPurchases", id: iapId } },
+            try {
+              const reserved = await client.post<JsonApiDocument<JsonApiResource>>(
+                "/v1/inAppPurchaseAppStoreReviewScreenshots",
+                {
+                  data: {
+                    type: "inAppPurchaseAppStoreReviewScreenshots",
+                    attributes: { fileName: basename(filePath), fileSize: checksums.fileSize },
+                    relationships: {
+                      inAppPurchaseV2: { data: { type: "inAppPurchases", id: iapId } },
+                    },
                   },
                 },
-              },
-            );
-            const ssId = reserved.data?.id;
-            if (!ssId) throw new Error("Apple did not return IAP review screenshot ID.");
+              );
+              const ssId = reserved.data?.id;
+              if (!ssId) throw new Error("Apple did not return IAP review screenshot ID.");
 
-            const uploadOps = (reserved.data?.attributes?.uploadOperations ??
-              []) as AppleUploadOperation[];
-            const uploadStats = await executeUploadOperations({
-              client,
-              filePath,
-              uploadOperations: uploadOps,
-              progress,
-              label: basename(filePath),
-            });
+              const uploadOps = (reserved.data?.attributes?.uploadOperations ??
+                []) as AppleUploadOperation[];
+              const uploadStats = await executeUploadOperations({
+                client,
+                filePath,
+                uploadOperations: uploadOps,
+                progress,
+                label: basename(filePath),
+              });
 
-            await client.patch(`/v1/inAppPurchaseAppStoreReviewScreenshots/${ssId}`, {
-              data: {
-                type: "inAppPurchaseAppStoreReviewScreenshots",
-                id: ssId,
-                attributes: { uploaded: true, sourceFileChecksum: checksums.md5 },
-              },
-            });
+              await client.patch(`/v1/inAppPurchaseAppStoreReviewScreenshots/${ssId}`, {
+                data: {
+                  type: "inAppPurchaseAppStoreReviewScreenshots",
+                  id: ssId,
+                  attributes: { uploaded: true, sourceFileChecksum: checksums.md5 },
+                },
+              });
 
-            const polled = await pollAssetDeliveryState({
-              client,
-              getPath: `/v1/inAppPurchaseAppStoreReviewScreenshots/${ssId}`,
-              timeoutSeconds: 180,
-              intervalSeconds: 3,
-              progress,
-              label: basename(filePath),
-            });
+              const polled = await pollAssetDeliveryState({
+                client,
+                getPath: `/v1/inAppPurchaseAppStoreReviewScreenshots/${ssId}`,
+                timeoutSeconds: 180,
+                intervalSeconds: 3,
+                progress,
+                label: basename(filePath),
+              });
 
-            return {
-              iapId,
-              screenshotId: ssId,
-              replacedPreviousId: existingSs?.id ?? null,
-              deliveryState: polled.state,
-              chunksUploaded: uploadStats.chunksUploaded,
-            };
+              return {
+                iapId,
+                screenshotId: ssId,
+                replacedPreviousId: existingSs?.id ?? null,
+                deliveryState: polled.state,
+                chunksUploaded: uploadStats.chunksUploaded,
+              };
+            } catch (err) {
+              if (existingSs?.id) {
+                const msg = err instanceof Error ? err.message : String(err);
+                throw new Error(
+                  `${msg} (Recovery note: previous review screenshot '${existingSs.id}' was already deleted on IAP '${iapId}'; re-run asc_upload_iap_review_screenshot to upload a replacement.)`,
+                );
+              }
+              throw err;
+            }
           },
         });
 
@@ -724,7 +740,13 @@ export function createIapWriteTools(): RegisteredToolSpec[] {
         inAppPurchaseId: z
           .string()
           .optional()
-          .describe("IAP v2 ID (required when creating for an IAP)."),
+          .describe("IAP v2 ID (provide either inAppPurchaseId or subscriptionId when creating)."),
+        subscriptionId: z
+          .string()
+          .optional()
+          .describe(
+            "Auto-Renewable Subscription ID (provide either subscriptionId or inAppPurchaseId when creating).",
+          ),
         visibleForAllUsers: z
           .boolean()
           .describe("Whether visible to all users on the App Store product page."),
@@ -741,8 +763,14 @@ export function createIapWriteTools(): RegisteredToolSpec[] {
         const appId = promoId
           ? undefined
           : await resolveAppId(args.appId as string | undefined, ctx);
-        if (!promoId && !args.inAppPurchaseId) {
-          throw new Error("Provide 'inAppPurchaseId' when creating a new Promoted IAP.");
+        const iapTargetId = (args.inAppPurchaseId as string | undefined)?.trim();
+        const subTargetId = (args.subscriptionId as string | undefined)?.trim();
+        if (!promoId) {
+          if (Boolean(iapTargetId) === Boolean(subTargetId)) {
+            throw new Error(
+              "Provide exactly one of 'inAppPurchaseId' or 'subscriptionId' when creating a new Promoted Purchase.",
+            );
+          }
         }
 
         const body = promoId
@@ -765,9 +793,17 @@ export function createIapWriteTools(): RegisteredToolSpec[] {
                 },
                 relationships: {
                   app: { data: { type: "apps", id: appId } },
-                  inAppPurchaseV2: {
-                    data: { type: "inAppPurchases", id: String(args.inAppPurchaseId) },
-                  },
+                  ...(iapTargetId
+                    ? {
+                        inAppPurchaseV2: {
+                          data: { type: "inAppPurchases", id: iapTargetId },
+                        },
+                      }
+                    : {
+                        subscription: {
+                          data: { type: "subscriptions", id: subTargetId as string },
+                        },
+                      }),
                 },
               },
             };

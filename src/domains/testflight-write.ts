@@ -71,16 +71,17 @@ export function createTestFlightWriteTools(): RegisteredToolSpec[] {
         const checksums = await computeFileChecksums(filePath);
         const client = ctx.getClient();
 
-        // Duplicate (version, buildNumber) pre-check
+        // Duplicate (platform, version, buildNumber) pre-check
         const dupDoc = await client.get<JsonApiDocument<JsonApiResource[]>>("/v1/builds", {
           "filter[app]": appId,
+          "filter[preReleaseVersion.platform]": platform,
           "filter[preReleaseVersion.version]": version,
           "filter[version]": buildNumber,
           limit: 1,
         });
         if (Array.isArray(dupDoc.data) && dupDoc.data.length > 0) {
           throw new Error(
-            `Duplicate build detected: version '${version}' build '${buildNumber}' already exists in App Store Connect (ID: ${dupDoc.data[0]?.id}). Increment CFBundleVersion before uploading.`,
+            `Duplicate build detected: ${platform} version '${version}' build '${buildNumber}' already exists in App Store Connect (ID: ${dupDoc.data[0]?.id}). Increment CFBundleVersion before uploading.`,
           );
         }
 
@@ -436,7 +437,11 @@ export function createTestFlightWriteTools(): RegisteredToolSpec[] {
           .string()
           .optional()
           .describe("Existing Beta Group UUID to update (omit to create)."),
-        name: z.string().min(1).describe("Beta group display name."),
+        name: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Beta group display name (required when creating; optional when updating)."),
         isInternalGroup: z.boolean().optional().describe("Only settable at creation time."),
         hasAccessToAllBuilds: z
           .boolean()
@@ -450,7 +455,12 @@ export function createTestFlightWriteTools(): RegisteredToolSpec[] {
       },
       async handler(args, ctx) {
         const groupId = args.groupId as string | undefined;
-        const attrs: Record<string, unknown> = { name: args.name };
+        const groupName = (args.name as string | undefined)?.trim();
+        if (!groupId && !groupName) {
+          throw new Error("Creating a new Beta Group requires 'name'.");
+        }
+        const attrs: Record<string, unknown> = {};
+        if (groupName !== undefined && groupName !== "") attrs.name = groupName;
         for (const k of [
           "publicLinkEnabled",
           "publicLinkLimitEnabled",
@@ -464,6 +474,9 @@ export function createTestFlightWriteTools(): RegisteredToolSpec[] {
           if (args.hasAccessToAllBuilds !== undefined) {
             attrs.hasAccessToAllBuilds = args.hasAccessToAllBuilds;
           }
+        }
+        if (Object.keys(attrs).length === 0) {
+          throw new Error("No Beta Group fields specified to update.");
         }
 
         const method = groupId ? "PATCH" : "POST";
@@ -500,16 +513,17 @@ export function createTestFlightWriteTools(): RegisteredToolSpec[] {
             });
             return {
               id: res.data.data?.id ?? groupId,
-              name: res.data.data?.attributes?.name ?? args.name,
+              name: res.data.data?.attributes?.name ?? groupName ?? groupId,
               publicLink: res.data.data?.attributes?.publicLink ?? null,
             };
           },
         });
 
+        const label = groupName ?? groupId ?? "beta-group";
         return okResult(
           dryRun
-            ? `Dry-run: would ${groupId ? "update" : "create"} Beta Group '${String(args.name)}'.`
-            : `${groupId ? "Updated" : "Created"} Beta Group '${String(args.name)}' (ID: ${String((result as { id?: string }).id ?? "")}).`,
+            ? `Dry-run: would ${groupId ? "update" : "create"} Beta Group '${label}'.`
+            : `${groupId ? "Updated" : "Created"} Beta Group '${label}' (ID: ${String((result as { id?: string }).id ?? "")}).`,
           { dryRun, ...result },
         );
       },

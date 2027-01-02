@@ -53,6 +53,7 @@ export function registerResourcesAndPrompts(server: McpServer, ctx: ToolContext)
               ],
               activePolicyConfig: ctx.policy,
               policySource: ctx.policySourcePath ?? "built-in defaults",
+              ...(ctx.policyWarning ? { policyWarning: ctx.policyWarning } : {}),
             },
             null,
             2,
@@ -84,6 +85,9 @@ export function registerResourcesAndPrompts(server: McpServer, ctx: ToolContext)
                 ...spec,
                 readOnlyMode: ctx.config.readOnly,
                 activeToolsets: Array.from(ctx.config.toolsets),
+                ...(ctx.config.toolsetsWarning
+                  ? { toolsetsWarning: ctx.config.toolsetsWarning }
+                  : {}),
                 appleApiAdvisories: [
                   "API 4.1+: Prefer /v1/buildUploads and ?include=buildBundles for build upload & minimumOsVersion inspection.",
                   "API 4.4.1+: Apple deprecates legacy v1 product-scoped IAP/subscription localizations, images, and standalone submissions in favor of In-App Product Versions (removal begins early 2027).",

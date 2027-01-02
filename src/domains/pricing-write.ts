@@ -4,7 +4,7 @@
 import { z } from "zod";
 import type { JsonApiDocument, JsonApiResource } from "../client/http.js";
 import { requireExplicitAck, runGuardedWrite } from "../security/write-gate.js";
-import { okResult, type RegisteredToolSpec, resolveAppId } from "../tools/types.js";
+import { defineTool, okResult, type RegisteredToolSpec, resolveAppId } from "../tools/types.js";
 
 const appManualPriceSchema = z.object({
   pricePointId: z
@@ -28,7 +28,7 @@ const appManualPriceSchema = z.object({
 
 export function createPricingWriteTools(): RegisteredToolSpec[] {
   return [
-    {
+    defineTool({
       name: "asc_update_app_price_schedule",
       toolset: "pricing",
       isWrite: true,
@@ -73,9 +73,9 @@ export function createPricingWriteTools(): RegisteredToolSpec[] {
           .describe("Human-readable reason recorded in the JSONL audit log."),
       },
       async handler(args, ctx) {
-        const appId = await resolveAppId(args.appId as string | undefined, ctx);
-        const baseTerritory = String(args.baseTerritory ?? "USA").toUpperCase();
-        const manualPrices = args.manualPrices as Array<z.infer<typeof appManualPriceSchema>>;
+        const appId = await resolveAppId(args.appId, ctx);
+        const baseTerritory = (args.baseTerritory ?? "USA").toUpperCase();
+        const manualPrices = args.manualPrices;
 
         if (!manualPrices.some((p) => !p.startDate)) {
           throw new Error(
@@ -171,6 +171,6 @@ export function createPricingWriteTools(): RegisteredToolSpec[] {
           { dryRun, ...result },
         );
       },
-    },
+    }),
   ];
 }

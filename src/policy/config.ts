@@ -31,7 +31,10 @@ export type PolicyConfig = z.infer<typeof PolicyConfigSchema>;
 
 export const DEFAULT_POLICY_CONFIG: PolicyConfig = PolicyConfigSchema.parse({});
 
-export function loadPolicyConfig(explicitPath?: string): {
+export function loadPolicyConfig(
+  explicitPath?: string,
+  options?: { allowFallbackOnError?: boolean },
+): {
   policy: PolicyConfig;
   sourcePath?: string;
   warning?: string;
@@ -53,6 +56,12 @@ export function loadPolicyConfig(explicitPath?: string): {
     return { policy: parsed, sourcePath: candidate };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Invalid policy config at '${candidate}': ${msg}`);
+    const formatted = `Invalid policy config at '${candidate}': ${msg}`;
+    if (options?.allowFallbackOnError) {
+      const warning = `${formatted} (falling back to built-in Apple policy defaults).`;
+      console.warn(`[appstore-connect-mcp] Policy warning: ${warning}`);
+      return { policy: DEFAULT_POLICY_CONFIG, sourcePath: candidate, warning };
+    }
+    throw new Error(formatted);
   }
 }

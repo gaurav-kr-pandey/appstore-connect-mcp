@@ -1,7 +1,8 @@
 // Copyright 2026 Gaurav Pandey (https://github.com/gaurav-kr-pandey/appstore-connect-mcp)
 // SPDX-License-Identifier: Apache-2.0
 
-import { gunzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import type { AscTokenManager } from "../auth/jwt.js";
 import { redactHeaders, redactSecrets, redactString } from "../security/redactor.js";
 import {
@@ -44,6 +45,7 @@ export interface AscHttpClientOptions {
   maxChunkPutRetries?: number;
   lowQuotaThreshold?: number;
   criticalQuotaThreshold?: number;
+  maxReportUncompressedBytes?: number;
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
 }
@@ -66,6 +68,30 @@ const DEFAULT_LOW_QUOTA_THRESHOLD = 100;
 const DEFAULT_CRITICAL_QUOTA_THRESHOLD = 25;
 const LOW_QUOTA_PACING_MS = 400;
 const CRITICAL_QUOTA_PACING_MS = 1_500;
+const DEFAULT_MAX_REPORT_UNCOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MiB decompression ceiling
+const MAX_SIGNED_DOWNLOAD_REDIRECTS = 3;
+
+const gunzipAsync = promisify(gunzip);
+
+async function decompressGzipBounded(
+  bytes: Buffer,
+  maxOutputBytes: number,
+  pathLabel: string,
+): Promise<Buffer> {
+  try {
+    return await gunzipAsync(bytes, { maxOutputLength: maxOutputBytes });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ERR_BUFFER_TOO_LARGE") {
+      throw new AscApiError(
+        413,
+        "REPORT_TOO_LARGE",
+        `Decompressed report from '${pathLabel}' exceeded safety ceiling (${Math.round(maxOutputBytes / (1024 * 1024))} MiB). Narrow date/granularity filters.`,
+      );
+    }
+    throw err;
+  }
+}
 
 /**
  * Parses Apple's `X-Rate-Limit` response header (e.g. `user-hour-lim:3500;user-hour-rem:85;`).
@@ -134,6 +160,7 @@ export class AscHttpClient {
   private readonly maxChunkPutRetries: number;
   private readonly lowQuotaThreshold: number;
   private readonly criticalQuotaThreshold: number;
+  private readonly maxReportUncompressedBytes: number;
   private readonly fetchImpl: typeof fetch;
   private readonly sleepImpl: (ms: number) => Promise<void>;
   private readonly requestTimestamps: number[] = [];
@@ -154,6 +181,8 @@ export class AscHttpClient {
     this.lowQuotaThreshold = options.lowQuotaThreshold ?? DEFAULT_LOW_QUOTA_THRESHOLD;
     this.criticalQuotaThreshold =
       options.criticalQuotaThreshold ?? DEFAULT_CRITICAL_QUOTA_THRESHOLD;
+    this.maxReportUncompressedBytes =
+      options.maxReportUncompressedBytes ?? DEFAULT_MAX_REPORT_UNCOMPRESSED_BYTES;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.sleepImpl = options.sleepImpl ?? defaultSleep;
   }
@@ -232,10 +261,11 @@ export class AscHttpClient {
     const url = this.resolveApiUrl(args.path, args.query);
     const maxAttempts = args.method === "GET" ? this.maxGetRetries : 1;
     let lastError: unknown;
+    let retried401WithFreshJwt = false;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       await this.enforceRateLimit();
-      const token = await this.tokenManager.getToken(attempt > 1);
+      const token = await this.tokenManager.getToken(attempt > 1 || retried401WithFreshJwt);
 
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token}`,
@@ -289,6 +319,12 @@ export class AscHttpClient {
 
         const rawText = await res.text();
         if (!res.ok) {
+          // Single forced JWT refresh retry on HTTP 401 (recovers cached token rejected after sleep/wake clock drift)
+          if (res.status === 401 && !retried401WithFreshJwt) {
+            retried401WithFreshJwt = true;
+            attempt -= 1;
+            continue;
+          }
           const apiErr = translateAscHttpError(res.status, args.method, args.path, rawText);
           // Retry 5xx ONLY on GET; NEVER retry POST/PATCH/DELETE
           if (args.method === "GET" && res.status >= 500 && attempt < maxAttempts) {
@@ -508,7 +544,9 @@ export class AscHttpClient {
         const bytes = Buffer.from(await res.arrayBuffer());
         if (!res.ok) {
           const text = isGzipBuffer(bytes)
-            ? gunzipSync(bytes).toString("utf8")
+            ? (await decompressGzipBounded(bytes, this.maxReportUncompressedBytes, path)).toString(
+                "utf8",
+              )
             : bytes.toString("utf8");
           const apiErr = translateAscHttpError(res.status, "GET", path, text);
           if (res.status >= 500 && attempt < maxAttempts) {
@@ -520,7 +558,10 @@ export class AscHttpClient {
         }
 
         const wasGzipped = isGzipBuffer(bytes);
-        const tsv = (wasGzipped ? gunzipSync(bytes) : bytes).toString("utf8");
+        const decompressed = wasGzipped
+          ? await decompressGzipBounded(bytes, this.maxReportUncompressedBytes, path)
+          : bytes;
+        const tsv = decompressed.toString("utf8");
         return { status: res.status, tsv, wasGzipped };
       } catch (err) {
         lastError = err;
@@ -546,29 +587,54 @@ export class AscHttpClient {
   }
 
   /**
-   * Downloads an Apple presigned report segment URL (no ASC Bearer header sent to third-party storage).
+   * Downloads an Apple presigned report segment URL (no ASC Bearer header sent to third-party storage,
+   * manual HTTPS-verified redirect handling, and bounded async gzip decompression).
    */
   async downloadSignedUrlText(signedUrl: string): Promise<string> {
-    const parsed = new URL(signedUrl);
-    if (parsed.protocol !== "https:") {
-      throw new AscApiError(400, "INVALID_URL", "Refused non-HTTPS report download URL.");
-    }
+    let currentUrl = signedUrl;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 60_000);
     try {
-      const res = await this.fetchImpl(signedUrl, {
-        method: "GET",
-        signal: controller.signal,
-      });
-      const bytes = Buffer.from(await res.arrayBuffer());
-      if (!res.ok) {
-        throw new AscApiError(
-          res.status,
-          "DOWNLOAD_ERROR",
-          `Signed URL download failed (${res.status}).`,
-        );
+      for (let hop = 0; hop <= MAX_SIGNED_DOWNLOAD_REDIRECTS; hop++) {
+        const parsed = new URL(currentUrl);
+        if (parsed.protocol !== "https:") {
+          throw new AscApiError(400, "INVALID_URL", "Refused non-HTTPS report download URL.");
+        }
+        const res = await this.fetchImpl(currentUrl, {
+          method: "GET",
+          redirect: "manual",
+          signal: controller.signal,
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get("location");
+          if (!location || hop === MAX_SIGNED_DOWNLOAD_REDIRECTS) {
+            throw new RedirectBlockedError(res.status, "GET", parsed.pathname);
+          }
+          const nextParsed = new URL(location, currentUrl);
+          if (nextParsed.protocol !== "https:") {
+            throw new AscApiError(
+              400,
+              "INVALID_URL",
+              "Refused redirect from signed HTTPS report URL to non-HTTPS destination.",
+            );
+          }
+          currentUrl = nextParsed.toString();
+          continue;
+        }
+        const bytes = Buffer.from(await res.arrayBuffer());
+        if (!res.ok) {
+          throw new AscApiError(
+            res.status,
+            "DOWNLOAD_ERROR",
+            `Signed URL download failed (${res.status}).`,
+          );
+        }
+        const decompressed = isGzipBuffer(bytes)
+          ? await decompressGzipBounded(bytes, this.maxReportUncompressedBytes, parsed.pathname)
+          : bytes;
+        return decompressed.toString("utf8");
       }
-      return (isGzipBuffer(bytes) ? gunzipSync(bytes) : bytes).toString("utf8");
+      throw new RedirectBlockedError(302, "GET", new URL(signedUrl).pathname);
     } finally {
       clearTimeout(timer);
     }

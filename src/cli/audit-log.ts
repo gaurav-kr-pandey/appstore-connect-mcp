@@ -53,23 +53,29 @@ export function runAuditLogCli(argv: string[] = process.argv.slice(3)): number {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const entries: WriteAuditEntry[] = [];
-  for (const line of lines) {
-    try {
-      entries.push(JSON.parse(line) as WriteAuditEntry);
-    } catch {
-      // Skip malformed line
+  // Parse backwards from the end so large historical logs only JSON.parse the requested tail window
+  const recentReversed: WriteAuditEntry[] = [];
+  let malformedTailCount = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line) continue;
+    if (recentReversed.length < limit) {
+      try {
+        recentReversed.push(JSON.parse(line) as WriteAuditEntry);
+      } catch {
+        malformedTailCount += 1;
+      }
     }
   }
-
-  const recent = entries.slice(-limit);
+  const recent = recentReversed.reverse();
+  const totalEntries = Math.max(recent.length, lines.length - malformedTailCount);
 
   if (asJson) {
     process.stdout.write(
       `${JSON.stringify(
         {
           auditLogPath,
-          totalEntries: entries.length,
+          totalEntries,
           shownEntries: recent.length,
           entries: recent,
         },
@@ -81,7 +87,7 @@ export function runAuditLogCli(argv: string[] = process.argv.slice(3)): number {
   }
 
   console.log(`\nApp Store Connect MCP — Write Audit Log (${auditLogPath})`);
-  console.log(`Showing last ${recent.length} of ${entries.length} total entry/entries:\n`);
+  console.log(`Showing last ${recent.length} of ${totalEntries} total entry/entries:\n`);
   for (const e of recent) {
     const tag = e.dryRun ? "DRY_RUN" : e.outcome.toUpperCase();
     console.log(

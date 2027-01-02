@@ -3,6 +3,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
+import { AscApiError } from "../client/errors.js";
 import type { JsonApiDocument, JsonApiResource } from "../client/http.js";
 import { expandHome } from "../config.js";
 import {
@@ -456,12 +457,15 @@ export function createVersionsWriteTools(): RegisteredToolSpec[] {
 
         let existingId: string | undefined;
         try {
-          const existing = await client.get<JsonApiDocument<JsonApiResource>>(
+          const existing = await client.get<JsonApiDocument<JsonApiResource | null>>(
             `/v1/appStoreVersions/${versionId}/appStoreReviewDetail`,
           );
           existingId = existing.data?.id;
-        } catch {
-          // 404 when no review detail exists yet -> create via POST
+        } catch (err) {
+          // Only treat HTTP 404 as "no review detail exists yet -> create via POST"
+          if (!(err instanceof AscApiError && err.status === 404)) {
+            throw err;
+          }
         }
 
         const attributes: Record<string, unknown> = {};

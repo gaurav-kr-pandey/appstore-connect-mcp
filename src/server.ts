@@ -44,7 +44,7 @@ function loadPackageVersion(): string {
   } catch {
     // Fallback if package.json cannot be read
   }
-  return "1.0.3";
+  return "0.0.0";
 }
 
 export const SERVER_NAME = "appstore-connect-mcp";
@@ -87,7 +87,7 @@ export function createAppStoreConnectServer(options: CreateServerOptions = {}): 
   const config = options.config ?? loadConfig();
   const loadedPolicy = options.policy
     ? { policy: options.policy }
-    : loadPolicyConfig(config.policyConfigPath);
+    : loadPolicyConfig(config.policyConfigPath, { allowFallbackOnError: true });
 
   let lazyClient: AscHttpClient | null = options.client ?? null;
 

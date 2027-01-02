@@ -42,6 +42,7 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
           {
             "filter[platform]": args.platform as string | undefined,
             include: "items",
+            "limit[items]": 50,
             limit: (args.limit as number | undefined) ?? 10,
           },
         );
@@ -131,7 +132,17 @@ export function createReviewsReadTools(): RegisteredToolSpec[] {
       },
       async handler(args, ctx) {
         const appId = await resolveAppId(args.appId as string | undefined, ctx);
-        const platform = (args.platform as string | undefined) ?? "macos";
+        const policyPlatformSlugMap: Record<string, string> = {
+          IOS: "ios",
+          MAC_OS: "macos",
+          TV_OS: "tvos",
+          VISION_OS: "visionos",
+        };
+        const defaultSlug =
+          (ctx.policy.defaultPlatform
+            ? policyPlatformSlugMap[ctx.policy.defaultPlatform]
+            : undefined) ?? "macos";
+        const platform = (args.platform as string | undefined) ?? defaultSlug;
         const submissionId = args.submissionId as string | undefined;
 
         const links = {

@@ -189,15 +189,25 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
           ctx.config.defaultBundleId ||
           undefined;
 
-        const [bundlesDoc, certsDoc] = await Promise.all([
-          client.get<JsonApiDocument<JsonApiResource[]>>("/v1/bundleIds", {
-            "filter[identifier]": identifier,
-            "filter[platform]": args.platform as string | undefined,
-            include: "profiles,bundleIdCapabilities",
-            limit: 50,
+        const [bundlesPage, certsPage] = await Promise.all([
+          client.paginate({
+            path: "/v1/bundleIds",
+            query: {
+              "filter[identifier]": identifier,
+              "filter[platform]": args.platform as string | undefined,
+              include: "profiles,bundleIdCapabilities",
+              "limit[profiles]": 50,
+              "limit[bundleIdCapabilities]": 50,
+              limit: 200,
+            },
+            maxItems: 200,
+            maxChars: ctx.config.maxResponseChars,
           }),
-          client.get<JsonApiDocument<JsonApiResource[]>>("/v1/certificates", {
-            limit: 50,
+          client.paginate({
+            path: "/v1/certificates",
+            query: { limit: 200 },
+            maxItems: 200,
+            maxChars: ctx.config.maxResponseChars,
           }),
         ]);
 
@@ -207,12 +217,12 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
 
         const capMap = new Map<string, JsonApiResource>();
         const profMap = new Map<string, JsonApiResource>();
-        for (const inc of bundlesDoc.included ?? []) {
+        for (const inc of bundlesPage.included) {
           if (inc.type === "bundleIdCapabilities") capMap.set(inc.id, inc);
           if (inc.type === "profiles") profMap.set(inc.id, inc);
         }
 
-        const bundleIds = (Array.isArray(bundlesDoc.data) ? bundlesDoc.data : []).map((b) => {
+        const bundleIds = bundlesPage.items.map((b) => {
           const capRefs =
             (b.relationships?.bundleIdCapabilities?.data as Array<{ id: string }> | undefined) ??
             [];
@@ -255,7 +265,7 @@ export function createAppsReadTools(): RegisteredToolSpec[] {
           };
         });
 
-        const certificates = (Array.isArray(certsDoc.data) ? certsDoc.data : []).map((c) => {
+        const certificates = certsPage.items.map((c) => {
           const expStr = (c.attributes?.expirationDate as string | undefined) ?? null;
           const expMs = expStr ? Date.parse(expStr) : Number.NaN;
           const isExpired = Number.isFinite(expMs) && expMs < nowMs;

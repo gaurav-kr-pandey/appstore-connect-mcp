@@ -12,7 +12,13 @@ import {
   type LocaleMetadataInput,
   lintLocaleMetadata,
 } from "../policy/linter.js";
-import { okResult, type RegisteredToolSpec, resolveAppId } from "../tools/types.js";
+import {
+  okResult,
+  type RegisteredToolSpec,
+  resolveAppId,
+  resolveTargetAppInfo,
+} from "../tools/types.js";
+import { fetchAppAvailabilitySummary } from "./pricing.js";
 
 const localeMetadataSchema = z.object({
   locale: z.string().min(2),
@@ -165,6 +171,14 @@ export function createAuditTools(): RegisteredToolSpec[] {
         });
 
         checks.push({
+          name: "toolsets_config",
+          status: ctx.config.toolsetsWarning ? "warn" : "pass",
+          detail:
+            ctx.config.toolsetsWarning ??
+            `Active toolsets (${ctx.config.toolsets.size}): ${Array.from(ctx.config.toolsets).join(", ")}.`,
+        });
+
+        checks.push({
           name: "policy_config",
           status: ctx.policyWarning ? "warn" : "pass",
           detail: ctx.policyWarning
@@ -293,27 +307,32 @@ export function createAuditTools(): RegisteredToolSpec[] {
           client.get<JsonApiDocument<JsonApiResource>>(`/v1/apps/${appId}`),
           client.get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/appInfos`, {
             include: "appInfoLocalizations,ageRatingDeclaration,primaryCategory,secondaryCategory",
+            "limit[appInfoLocalizations]": 50,
             limit: 10,
           }),
           client.get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/appStoreVersions`, {
             "filter[platform]": requestedPlatform,
             include: "build,appStoreVersionLocalizations,appStoreReviewDetail",
+            "limit[appStoreVersionLocalizations]": 50,
             limit: 10,
           }),
           client.get<JsonApiDocument<JsonApiResource[]>>("/v1/builds", {
             "filter[app]": appId,
             "filter[preReleaseVersion.platform]": requestedPlatform,
             include: "preReleaseVersion,buildBetaDetail,buildBundles",
+            "limit[buildBundles]": 20,
             sort: "-uploadedDate",
             limit: 5,
           }),
           client.get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/inAppPurchasesV2`, {
             include:
               "inAppPurchaseLocalizations,appStoreReviewScreenshot,iapPriceSchedule,inAppPurchaseAvailability,promotedPurchase",
+            "limit[inAppPurchaseLocalizations]": 50,
             limit: 100,
           }),
           client.get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/reviewSubmissions`, {
             include: "items",
+            "limit[items]": 50,
             limit: 5,
           }),
           (async () => {
@@ -329,9 +348,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
               },
             );
           })(),
-          client.get<JsonApiDocument<JsonApiResource>>(`/v1/apps/${appId}/appAvailabilityV2`, {
-            include: "territoryAvailabilities",
-          }),
+          fetchAppAvailabilitySummary(client, appId),
           client.get<JsonApiDocument<JsonApiResource[]>>(
             `/v1/apps/${appId}/accessibilityDeclarations`,
             {
@@ -378,20 +395,11 @@ export function createAuditTools(): RegisteredToolSpec[] {
           });
         }
 
-        // 1. App Info & Localizations
-        const appInfoDocs =
-          infosRes.status === "fulfilled" && Array.isArray(infosRes.value.data)
-            ? infosRes.value.data
-            : [];
-        const appInfoIncluded =
-          infosRes.status === "fulfilled" ? (infosRes.value.included ?? []) : [];
-        const primaryInfo = appInfoDocs[0];
-        const infoLocByLocale = new Map<string, JsonApiResource>();
-        for (const inc of appInfoIncluded) {
-          if (inc.type === "appInfoLocalizations" && typeof inc.attributes?.locale === "string") {
-            infoLocByLocale.set(inc.attributes.locale, inc);
-          }
-        }
+        // 1. App Info & Localizations (prefer editable/inflight appInfo and scope included localizations)
+        const { targetInfo: primaryInfo, localizationsByLocale: infoLocByLocale } =
+          infosRes.status === "fulfilled"
+            ? resolveTargetAppInfo(infosRes.value, { preferEditable: true })
+            : { targetInfo: null, localizationsByLocale: new Map<string, JsonApiResource>() };
         const primaryCat =
           (primaryInfo?.relationships?.primaryCategory?.data as { id?: string } | null | undefined)
             ?.id ?? null;
@@ -411,14 +419,25 @@ export function createAuditTools(): RegisteredToolSpec[] {
           });
         }
 
-        // 2. Latest Version, Build & Metadata Lint
+        // 2. Latest Version, Build & Metadata Lint (prefer active inflight version over already-live release)
         const versions =
           versionsRes.status === "fulfilled" && Array.isArray(versionsRes.value.data)
             ? versionsRes.value.data
             : [];
         const verIncluded =
           versionsRes.status === "fulfilled" ? (versionsRes.value.included ?? []) : [];
-        const latestVersion = versions[0];
+        const terminalLiveStates = new Set([
+          "READY_FOR_SALE",
+          "READY_FOR_DISTRIBUTION",
+          "REPLACED_WITH_NEW_VERSION",
+          "REMOVED_FROM_SALE",
+          "DEVELOPER_REMOVED_FROM_SALE",
+        ]);
+        const latestVersion =
+          versions.find((v) => {
+            const st = String(v.attributes?.appVersionState ?? v.attributes?.appStoreState ?? "");
+            return st !== "" && !terminalLiveStates.has(st);
+          }) ?? versions[0];
         const latestVersionState = String(
           latestVersion?.attributes?.appVersionState ??
             latestVersion?.attributes?.appStoreState ??
@@ -644,11 +663,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
         const latestSub = submissions[0];
 
         const availCount =
-          availRes.status === "fulfilled"
-            ? (availRes.value.included ?? []).filter(
-                (t) => t.type === "territoryAvailabilities" && t.attributes?.available === true,
-              ).length
-            : null;
+          availRes.status === "fulfilled" ? (availRes.value?.availableTerritoryCount ?? 0) : null;
 
         const priceSummary =
           priceRes.status === "fulfilled" && Array.isArray(priceRes.value.data)
@@ -791,6 +806,7 @@ export function createAuditTools(): RegisteredToolSpec[] {
           ),
           client.get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/appInfos`, {
             include: "appInfoLocalizations",
+            "limit[appInfoLocalizations]": 50,
             limit: 5,
           }),
         ]);
@@ -801,10 +817,13 @@ export function createAuditTools(): RegisteredToolSpec[] {
             liveVerByLoc.set(vl.attributes.locale, vl.attributes);
           }
         }
+        const { localizationsByLocale: scopedInfoLocs } = resolveTargetAppInfo(appInfosDoc, {
+          preferEditable: true,
+        });
         const liveInfoByLoc = new Map<string, Record<string, unknown>>();
-        for (const inc of appInfosDoc.included ?? []) {
-          if (inc.type === "appInfoLocalizations" && typeof inc.attributes?.locale === "string") {
-            liveInfoByLoc.set(inc.attributes.locale, inc.attributes);
+        for (const [locale, inc] of scopedInfoLocs.entries()) {
+          if (inc.attributes) {
+            liveInfoByLoc.set(locale, inc.attributes);
           }
         }
 

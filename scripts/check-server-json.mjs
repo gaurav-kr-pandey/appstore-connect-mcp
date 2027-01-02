@@ -19,6 +19,17 @@ if (hardcodedVerMatch && hardcodedVerMatch[1] !== pkg.version) {
   );
 }
 
+const staleFallbackMatch = serverTs.match(/return\s+["'](\d+\.\d+\.\d+)["'];/);
+if (
+  staleFallbackMatch &&
+  staleFallbackMatch[1] !== "0.0.0" &&
+  staleFallbackMatch[1] !== pkg.version
+) {
+  errors.push(
+    `src/server.ts loadPackageVersion fallback (${staleFallbackMatch[1]}) is stale vs package.json (${pkg.version})`,
+  );
+}
+
 if (!srv.$schema?.includes("static.modelcontextprotocol.io/schemas/")) {
   errors.push("server.json missing official static.modelcontextprotocol.io $schema URL");
 }

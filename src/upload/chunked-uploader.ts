@@ -13,6 +13,8 @@ export interface AppleUploadOperation {
   requestHeaders?: Array<{ name: string; value: string }>;
 }
 
+const MAX_SINGLE_CHUNK_BYTES = 64 * 1024 * 1024; // 64 MiB safety ceiling per presigned PUT part
+
 /**
  * Streams exact byte slices from a local file and uploads each chunk to Apple's presigned URLs
  * without attaching Apple JWT credentials and without buffering huge .pkg/.ipa files in memory.
@@ -28,6 +30,25 @@ export async function executeUploadOperations(args: {
   const { client, filePath, uploadOperations, progress } = args;
   if (!Array.isArray(uploadOperations) || uploadOperations.length === 0) {
     throw new Error("Apple returned zero uploadOperations for reserved asset.");
+  }
+
+  for (const op of uploadOperations) {
+    if (!op) continue;
+    if (
+      !Number.isInteger(op.length) ||
+      op.length < 0 ||
+      !Number.isInteger(op.offset) ||
+      op.offset < 0
+    ) {
+      throw new Error(
+        `Invalid Apple uploadOperation range (offset=${String(op.offset)}, length=${String(op.length)}).`,
+      );
+    }
+    if (op.length > MAX_SINGLE_CHUNK_BYTES) {
+      throw new Error(
+        `Apple uploadOperation chunk length (${op.length} bytes) exceeds 64 MiB safety ceiling.`,
+      );
+    }
   }
 
   const label = args.label ?? "asset";
@@ -59,12 +80,12 @@ export async function executeUploadOperations(args: {
         if (bytesRead <= 0) break;
         bytesReadTotal += bytesRead;
       }
-      if (op.length > 0 && bytesReadTotal === 0) {
+      if (bytesReadTotal !== op.length) {
         throw new Error(
-          `Unexpected EOF at offset ${op.offset} while reading ${op.length} bytes from '${filePath}'.`,
+          `Unexpected EOF at offset ${op.offset} while reading ${op.length} bytes from '${filePath}' (got ${bytesReadTotal} bytes).`,
         );
       }
-      const slice = bytesReadTotal === op.length ? chunkBuf : chunkBuf.subarray(0, bytesReadTotal);
+      const slice = chunkBuf;
 
       const headers: Record<string, string> = {};
       for (const h of op.requestHeaders ?? []) {

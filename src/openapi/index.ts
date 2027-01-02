@@ -33,6 +33,8 @@ interface CompiledOp {
   op: IndexedOperation;
   regex: RegExp;
   segments: string[];
+  lowerPath: string;
+  lowerHaystack: string;
 }
 
 const FILE_RESPONSE_REDIRECTS: Record<string, string> = {
@@ -59,18 +61,29 @@ export function loadOpenApiIndex(): OpenApiIndex {
   if (cachedIndex) return cachedIndex;
   const here = dirname(fileURLToPath(import.meta.url));
   const indexPath = resolve(here, "schema-index.json");
-  cachedIndex = JSON.parse(readFileSync(indexPath, "utf8")) as OpenApiIndex;
+  const raw = JSON.parse(readFileSync(indexPath, "utf8")) as OpenApiIndex;
+  for (const op of raw.operations) {
+    if (!Array.isArray(op.params)) {
+      op.params = [];
+    }
+  }
+  cachedIndex = raw;
   return cachedIndex;
 }
 
 function getCompiledOps(): CompiledOp[] {
   if (cachedCompiled) return cachedCompiled;
   const idx = loadOpenApiIndex();
-  cachedCompiled = idx.operations.map((op) => ({
-    op,
-    regex: templateToRegex(op.path),
-    segments: op.path.split("/").filter(Boolean),
-  }));
+  cachedCompiled = idx.operations.map((op) => {
+    const lowerPath = op.path.toLowerCase();
+    return {
+      op,
+      regex: templateToRegex(op.path),
+      segments: op.path.split("/").filter(Boolean),
+      lowerPath,
+      lowerHaystack: `${lowerPath} ${op.operationId.toLowerCase()}`,
+    };
+  });
   return cachedCompiled;
 }
 
@@ -143,16 +156,15 @@ export function searchOperations(
     .filter(Boolean);
   if (tokens.length === 0) return [];
 
-  const idx = loadOpenApiIndex();
+  const compiled = getCompiledOps();
   const scored: Array<{ op: IndexedOperation; score: number }> = [];
 
-  for (const op of idx.operations) {
+  for (const { op, lowerPath, lowerHaystack } of compiled) {
     if (method && op.method !== method) continue;
-    const haystack = `${op.path} ${op.operationId}`.toLowerCase();
     let score = 0;
     for (const tok of tokens) {
-      if (haystack.includes(tok)) {
-        score += op.path.toLowerCase().includes(tok) ? 3 : 2;
+      if (lowerHaystack.includes(tok)) {
+        score += lowerPath.includes(tok) ? 3 : 2;
       }
     }
     if (score > 0) {

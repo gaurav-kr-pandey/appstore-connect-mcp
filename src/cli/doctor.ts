@@ -90,6 +90,10 @@ export async function runDoctorCli(): Promise<number> {
 
   console.log(`  Read-Only:     ${config.readOnly ? "ENABLED (ASC_READ_ONLY=1)" : "disabled"}`);
   console.log(`  Toolsets:      ${Array.from(config.toolsets).join(", ")}`);
+  if (config.toolsetsWarning) {
+    console.log(`  [FAIL] Config:      ${config.toolsetsWarning}`);
+    hasError = true;
+  }
 
   try {
     const loadedPolicy = loadPolicyConfig(config.policyConfigPath);

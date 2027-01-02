@@ -638,6 +638,9 @@ describe("Media Pipeline & IAP Writes", () => {
       }
       if (call.method === "POST" && call.url.endsWith("/v1/appScreenshots")) {
         orderLog.push("reserve");
+        const reservedSize =
+          (call.body as { data?: { attributes?: { fileSize?: number } } })?.data?.attributes
+            ?.fileSize ?? 45;
         return {
           status: 201,
           body: {
@@ -645,7 +648,7 @@ describe("Media Pipeline & IAP Writes", () => {
               id: "ss-new",
               attributes: {
                 uploadOperations: [
-                  { url: "https://uploads.apple.example/ss", offset: 0, length: 100 },
+                  { url: "https://uploads.apple.example/ss", offset: 0, length: reservedSize },
                 ],
               },
             },
@@ -1145,6 +1148,9 @@ describe("Pre-Submission Policy Gate & Fail-Stop Launch Cutover", () => {
         call.method === "POST" &&
         call.url.endsWith("/v1/inAppPurchaseAppStoreReviewScreenshots")
       ) {
+        const reservedSize =
+          (call.body as { data?: { attributes?: { fileSize?: number } } })?.data?.attributes
+            ?.fileSize ?? 45;
         return {
           status: 201,
           body: {
@@ -1152,7 +1158,11 @@ describe("Pre-Submission Policy Gate & Fail-Stop Launch Cutover", () => {
               id: "new-ss",
               attributes: {
                 uploadOperations: [
-                  { url: "https://uploads.apple.example/iap-ss", offset: 0, length: 64 },
+                  {
+                    url: "https://uploads.apple.example/iap-ss",
+                    offset: 0,
+                    length: reservedSize,
+                  },
                 ],
               },
             },
@@ -1486,6 +1496,9 @@ describe("Pre-Submission Policy Gate & Fail-Stop Launch Cutover", () => {
       }
       if (call.method === "POST" && call.url.endsWith("/v1/appScreenshots")) {
         fullSetOps.push("reserve");
+        const reservedSize =
+          (call.body as { data?: { attributes?: { fileSize?: number } } })?.data?.attributes
+            ?.fileSize ?? 45;
         return {
           status: 201,
           body: {
@@ -1493,7 +1506,11 @@ describe("Pre-Submission Policy Gate & Fail-Stop Launch Cutover", () => {
               id: "ss-replacement",
               attributes: {
                 uploadOperations: [
-                  { url: "https://uploads.apple.example/full-ss", offset: 0, length: 64 },
+                  {
+                    url: "https://uploads.apple.example/full-ss",
+                    offset: 0,
+                    length: reservedSize,
+                  },
                 ],
               },
             },

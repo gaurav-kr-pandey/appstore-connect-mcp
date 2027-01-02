@@ -16,6 +16,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { AscTokenManager } from "../src/auth/jwt.js";
+import { runAuditLogCli } from "../src/cli/audit-log.js";
+import { runDoctorCli } from "../src/cli/doctor.js";
 import {
   canOpenBrowser,
   checkClockSkewFromDateHeader,
@@ -25,6 +27,7 @@ import {
   diagnoseAuthOrNetworkError,
   discoverP8Keys,
   formatRelativeAge,
+  getClaudeDesktopConfigPath,
   inspectKeyPath,
   installBundledSkill,
   isAbortError,
@@ -34,7 +37,8 @@ import {
   suggestCliCommand,
   writeClientConfigSafely,
 } from "../src/cli/setup-helpers.js";
-import { translateAscHttpError } from "../src/client/errors.js";
+import { AscApiError, translateAscHttpError } from "../src/client/errors.js";
+import { resolveTargetAppInfo } from "../src/tools/types.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_ENTRY = resolve(ROOT, "dist/index.js");
@@ -428,5 +432,230 @@ describe("CLI Onboarding Helpers & 26 Edge Cases (EC-01 through EC-26)", () => {
       fixture.closeAllConnections();
       if (fixture.listening) await new Promise<void>((r) => fixture.close(() => r()));
     }
+  });
+
+  it("exercises runDoctorCli, runAuditLogCli, setup-helpers, and resolveTargetAppInfo branches in-process", async () => {
+    const dir = makeTmp("asc-inproc-cli-");
+    const pem = makeEcPem();
+    const keyPath = join(dir, "AuthKey_TESTKEY123.p8");
+    writeFileSync(keyPath, pem, { mode: 0o644 });
+    if (process.platform !== "win32") chmodSync(keyPath, 0o644);
+
+    // 1. Platform config paths & client config parser edge cases
+    expect(getClaudeDesktopConfigPath("/h", "darwin")).toContain("Library/Application Support");
+    expect(getClaudeDesktopConfigPath("C:\\h", "win32", "C:\\AppData")).toContain("AppData");
+    expect(getClaudeDesktopConfigPath("C:\\h", "win32", "")).toContain("Roaming");
+    expect(getClaudeDesktopConfigPath("/h", "linux")).toContain(".config/Claude");
+
+    expect(readClientAppStoreConfig(join(dir, "missing.json")).exists).toBe(false);
+    const emptyJsonPath = join(dir, "empty.json");
+    writeFileSync(emptyJsonPath, "   ");
+    expect(readClientAppStoreConfig(emptyJsonPath).exists).toBe(true);
+    const arrayJsonPath = join(dir, "array.json");
+    writeFileSync(arrayJsonPath, "[1, 2, 3]");
+    expect(readClientAppStoreConfig(arrayJsonPath).parseError).toContain("not an object");
+    expect(readClientAppStoreConfig(dir).readError).toBeDefined();
+
+    // Corrupt .p8 content branch
+    const corruptP8 = join(dir, "corrupt.p8");
+    writeFileSync(corruptP8, "not-valid-base64-or-pem!!!");
+    expect(inspectKeyPath(corruptP8).errorTitle).toContain("Invalid .p8");
+
+    // Relative age, abort helpers, command suggestions, and error diagnoser fallbacks
+    expect(formatRelativeAge(Date.now())).toBe("just now");
+    expect(isAbortError(null)).toBe(false);
+    expect(isAbortError({ code: "ABORT_ERR" })).toBe(true);
+    expect(suggestCliCommand("ini-test")).toBe("init");
+    expect(suggestCliCommand("doc-test")).toBe("doctor");
+    expect(suggestCliCommand("aud-test")).toBe("audit-log");
+    expect(suggestCliCommand("completely-unknown")).toBeUndefined();
+
+    expect(
+      diagnoseAuthOrNetworkError(
+        new AscApiError(500, "UPSTREAM_500", "Server 500", { remediation: "Retry shortly" }),
+      ).steps,
+    ).toEqual(["Retry shortly"]);
+    expect(diagnoseAuthOrNetworkError(new Error("importPKCS8 failed")).summary).toContain("ES256");
+    expect(diagnoseAuthOrNetworkError("plain-string-error").summary).toBe("plain-string-error");
+
+    // probeAppleAuthWithClock 401 failure & network error branches
+    const tm = new AscTokenManager({
+      issuerId: "00000000-0000-4000-8000-000000000000",
+      keyId: "TESTKEY123",
+      privateKeyPem: pem,
+      privateKeySource: "env",
+    });
+    const probe401 = await probeAppleAuthWithClock(
+      "https://api.appstoreconnect.apple.com",
+      tm,
+      (async () =>
+        new Response(JSON.stringify({ errors: [{ title: "Unauth" }] }), {
+          status: 401,
+          headers: { date: new Date(Date.now() - 190_000).toUTCString() },
+        })) as unknown as typeof fetch,
+    );
+    expect(probe401.ok).toBe(false);
+    expect(probe401.clockSkew?.status).toBe("warn");
+
+    const probeNetFail = await probeAppleAuthWithClock(
+      "https://api.appstoreconnect.apple.com",
+      tm,
+      (async () => {
+        throw new Error("ECONNREFUSED");
+      }) as unknown as typeof fetch,
+    );
+    expect(probeNetFail.ok).toBe(false);
+
+    // 2. runAuditLogCli in-process: missing file (human + json), directory read error, and human table formatting
+    const origAuditEnv = process.env.ASC_AUDIT_LOG_PATH;
+    try {
+      process.env.ASC_AUDIT_LOG_PATH = join(dir, "no-such-audit.jsonl");
+      expect(runAuditLogCli([])).toBe(0);
+      expect(runAuditLogCli(["--json"])).toBe(0);
+
+      process.env.ASC_AUDIT_LOG_PATH = dir; // directory -> readFileSync throws EISDIR
+      expect(runAuditLogCli([])).toBe(1);
+
+      const humanLog = join(dir, "human.jsonl");
+      writeFileSync(
+        humanLog,
+        [
+          JSON.stringify({
+            ts: "2027-01-01T00:00:00Z",
+            tool: "asc_create_version",
+            method: "POST",
+            path: "/v1/appStoreVersions",
+            dryRun: true,
+            reason: "preview",
+            outcome: "dry_run",
+          }),
+          JSON.stringify({
+            ts: "2027-01-01T00:01:00Z",
+            tool: "asc_api_mutate",
+            method: "PATCH",
+            path: "/v1/apps/1",
+            dryRun: false,
+            reason: "apply",
+            outcome: "error",
+            error: "HTTP 409",
+          }),
+        ].join("\n"),
+      );
+      process.env.ASC_AUDIT_LOG_PATH = humanLog;
+      expect(runAuditLogCli(["--limit", "5"])).toBe(0);
+    } finally {
+      if (origAuditEnv === undefined) delete process.env.ASC_AUDIT_LOG_PATH;
+      else process.env.ASC_AUDIT_LOG_PATH = origAuditEnv;
+    }
+
+    // 3. runDoctorCli in-process: multi-client drift + parse error + live probe pass & fail
+    let doctorHttpStatus = 200;
+    const server = createServer((_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Date", new Date().toUTCString());
+      res.writeHead(doctorHttpStatus);
+      res.end(
+        doctorHttpStatus === 200
+          ? JSON.stringify({ data: [{ id: "1", attributes: { name: "A", bundleId: "c.a" } }] })
+          : JSON.stringify({ errors: [{ status: "401", title: "Unauthorized" }] }),
+      );
+    });
+    const savedEnv = { ...process.env };
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("Expected TCP port");
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      // Configure two drifting clients + one broken JSON client in fake HOME
+      writeClientConfigSafely(join(dir, ".gemini", "config", "mcp_config.json"), {
+        command: "npx",
+        args: ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"],
+        env: {
+          ASC_ISSUER_ID: "00000000-0000-4000-8000-000000000000",
+          ASC_KEY_ID: "TESTKEY123",
+          ASC_PRIVATE_KEY_PATH: keyPath,
+          ASC_READ_ONLY: "1",
+          ASC_VENDOR_NUMBER: "88001122",
+          ASC_POLICY_CONFIG_PATH: join(dir, "missing-policy.json"),
+          ASC_BASE_URL: baseUrl,
+        },
+      });
+      writeClientConfigSafely(join(dir, ".cursor", "mcp.json"), {
+        command: "npx",
+        args: ["-y", "@gaurav-kr-pandey/appstore-connect-mcp"],
+        env: {
+          ASC_ISSUER_ID: "00000000-0000-4000-8000-000000000000",
+          ASC_KEY_ID: "0000000000",
+          ASC_PRIVATE_KEY_PATH: keyPath,
+          ASC_READ_ONLY: "0",
+        },
+      });
+      const windsurfCfg = join(dir, ".codeium", "windsurf", "mcp_config.json");
+      mkdirSync(dirname(windsurfCfg), { recursive: true });
+      writeFileSync(windsurfCfg, "{ broken json ");
+
+      for (const k of [
+        "ASC_ISSUER_ID",
+        "ASC_KEY_ID",
+        "ASC_PRIVATE_KEY_PATH",
+        "ASC_PRIVATE_KEY",
+        "ASC_TOOLSETS",
+        "ASC_POLICY_CONFIG_PATH",
+      ]) {
+        delete process.env[k];
+      }
+      process.env.HOME = dir;
+
+      expect(await runDoctorCli()).toBe(0);
+
+      // Now test 401 failure + invalid policy JSON + invalid ASC_TOOLSETS in-process
+      doctorHttpStatus = 401;
+      const badPolicy = join(dir, "bad-policy.json");
+      writeFileSync(badPolicy, "{ invalid ");
+      process.env.ASC_POLICY_CONFIG_PATH = badPolicy;
+      process.env.ASC_TOOLSETS = "audit,invalid_set";
+      expect(await runDoctorCli()).toBe(1);
+    } finally {
+      process.env = savedEnv;
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>((r) => server.close(() => r()));
+    }
+
+    // 4. resolveTargetAppInfo remaining branches (empty, explicitAppInfoId, preferEditable=false, excludedIds)
+    expect(resolveTargetAppInfo({ data: [] }).targetInfo).toBeNull();
+    const twoInfosNoTargetRel = {
+      data: [
+        {
+          type: "appInfos",
+          id: "live-1",
+          attributes: { state: "READY_FOR_SALE" },
+          relationships: {
+            appInfoLocalizations: { data: [{ type: "appInfoLocalizations", id: "loc-live" }] },
+          },
+        },
+        {
+          type: "appInfos",
+          id: "inflight-2",
+          attributes: { state: "WAITING_FOR_REVIEW" },
+        },
+      ],
+      included: [
+        { type: "appInfoLocalizations", id: "loc-live", attributes: { locale: "en-US" } },
+        { type: "appInfoLocalizations", id: "loc-inflight", attributes: { locale: "en-US" } },
+      ],
+    };
+    expect(
+      resolveTargetAppInfo(twoInfosNoTargetRel, { preferEditable: true }).localizationsByLocale.get(
+        "en-US",
+      )?.id,
+    ).toBe("loc-inflight");
+    expect(
+      resolveTargetAppInfo(twoInfosNoTargetRel, { preferEditable: false }).targetInfo?.id,
+    ).toBe("live-1");
+    expect(
+      resolveTargetAppInfo(twoInfosNoTargetRel, { explicitAppInfoId: "live-1" }).targetInfo?.id,
+    ).toBe("live-1");
   });
 });

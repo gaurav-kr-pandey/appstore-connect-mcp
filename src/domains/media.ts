@@ -33,11 +33,11 @@ export function createMediaReadTools(): RegisteredToolSpec[] {
         const [ssSetsDoc, prevSetsDoc] = await Promise.all([
           client.get<JsonApiDocument<JsonApiResource[]>>(
             `/v1/appStoreVersionLocalizations/${locId}/appScreenshotSets`,
-            { include: "appScreenshots", limit: 50 },
+            { include: "appScreenshots", "limit[appScreenshots]": 50, limit: 50 },
           ),
           client.get<JsonApiDocument<JsonApiResource[]>>(
             `/v1/appStoreVersionLocalizations/${locId}/appPreviewSets`,
-            { include: "appPreviews", limit: 50 },
+            { include: "appPreviews", "limit[appPreviews]": 50, limit: 50 },
           ),
         ]);
 

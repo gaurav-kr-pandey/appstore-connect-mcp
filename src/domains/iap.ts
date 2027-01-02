@@ -62,6 +62,8 @@ export function createIapReadTools(): RegisteredToolSpec[] {
             "filter[inAppPurchaseType]": args.inAppPurchaseType as string | undefined,
             include:
               "inAppPurchaseLocalizations,appStoreReviewScreenshot,iapPriceSchedule,inAppPurchaseAvailability,promotedPurchase,versions",
+            "limit[inAppPurchaseLocalizations]": 50,
+            "limit[versions]": 20,
             limit: 200,
           },
         );
@@ -141,6 +143,9 @@ export function createIapReadTools(): RegisteredToolSpec[] {
           {
             include:
               "inAppPurchaseLocalizations,appStoreReviewScreenshot,iapPriceSchedule,inAppPurchaseAvailability,promotedPurchase,images,versions",
+            "limit[inAppPurchaseLocalizations]": 50,
+            "limit[images]": 20,
+            "limit[versions]": 20,
           },
         );
         const iap = doc.data;
@@ -365,6 +370,9 @@ export function createIapReadTools(): RegisteredToolSpec[] {
           {
             "filter[subscriptions.state]": args.state as string | undefined,
             include: "subscriptions,subscriptionGroupLocalizations,versions",
+            "limit[subscriptions]": 50,
+            "limit[subscriptionGroupLocalizations]": 50,
+            "limit[versions]": 20,
             limit: 100,
           },
         );

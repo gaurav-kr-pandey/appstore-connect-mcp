@@ -95,7 +95,34 @@ describe("Apple Review Policy & ASO Linter", () => {
 
     expect(result.passed).toBe(false);
     const g237 = result.findings.filter((f) => f.rule === "price_or_free_reference_in_metadata");
-    expect(g237.length).toBe(8);
+    // Reports both '$14.99' AND 'No Subscription' on en-US subtitle (9 total findings across 5 locales)
+    expect(g237.length).toBe(9);
+    const enSubMatches = g237
+      .filter((f) => f.locale === "en-US" && f.field === "subtitle")
+      .map((f) => f.matched);
+    expect(enSubMatches).toEqual(["$14.99", "No Subscription"]);
+  });
+
+  it("matches Unicode and symbol-bounded competitor keywords and brand typos (e.g. C++, .NET, Übersetzung)", () => {
+    const policy = PolicyConfigSchema.parse({
+      canonicalBrandName: "ClipCraft",
+      competitorKeywords: ["C++", ".NET", "Übersetzung"],
+      forbiddenBrandTypos: ["Clip+Craft"],
+    });
+    const res = lintLocaleMetadata(
+      [
+        {
+          locale: "de-DE",
+          name: "Studio C++ & .NET",
+          subtitle: "Live Übersetzung",
+          description: "Willkommen bei Clip+Craft Studio.",
+        },
+      ],
+      policy,
+    );
+    expect(res.passed).toBe(false);
+    const matched = res.findings.map((f) => f.matched);
+    expect(matched).toEqual(expect.arrayContaining(["C++", ".NET", "Übersetzung", "Clip+Craft"]));
   });
 
   it("enforces Guideline 5.2.1 competitors, forbidden brand typos, field character limits, ASO keyword hygiene, and HTTPS URLs", () => {
@@ -158,6 +185,10 @@ describe("Apple Review Policy & ASO Linter", () => {
     const invalidPath = join(dir, "bad-policy.json");
     writeFileSync(invalidPath, JSON.stringify({ unknownField: 123 }));
     expect(() => loadPolicyConfig(invalidPath)).toThrow(/Invalid policy config/);
+
+    const fallback = loadPolicyConfig(invalidPath, { allowFallbackOnError: true });
+    expect(fallback.policy).toEqual(DEFAULT_POLICY_CONFIG);
+    expect(fallback.warning).toMatch(/Invalid policy config[\s\S]*falling back/i);
 
     const missing = loadPolicyConfig(join(dir, "does-not-exist.json"));
     expect(missing.policy).toEqual(DEFAULT_POLICY_CONFIG);

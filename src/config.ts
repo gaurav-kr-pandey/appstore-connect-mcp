@@ -45,6 +45,7 @@ export interface ServerConfig {
   defaultAppId?: string;
   defaultBundleId?: string;
   toolsets: Set<ToolsetName>;
+  toolsetsWarning?: string;
   readOnly: boolean;
   policyConfigPath?: string;
   maxResponseChars: number;
@@ -115,6 +116,32 @@ export function parseToolsets(raw?: string): Set<ToolsetName> {
     );
   }
   return selected.size > 0 ? selected : new Set(DEFAULT_TOOLSETS);
+}
+
+export function parseToolsetsLenient(raw?: string): {
+  toolsets: Set<ToolsetName>;
+  warning?: string;
+} {
+  try {
+    return { toolsets: parseToolsets(raw) };
+  } catch (err) {
+    const tokens = (raw ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const validSet = new Set<string>(ALL_TOOLSETS);
+    const selected = new Set<ToolsetName>();
+    for (const token of tokens) {
+      if (validSet.has(token)) {
+        selected.add(token as ToolsetName);
+      }
+    }
+    const fallback = selected.size > 0 ? selected : new Set(DEFAULT_TOOLSETS);
+    const msg = err instanceof Error ? err.message : String(err);
+    const warning = `${msg} Falling back to: ${Array.from(fallback).join(", ")}.`;
+    console.warn(`[appstore-connect-mcp] Config warning: ${warning}`);
+    return { toolsets: fallback, warning };
+  }
 }
 
 function parseBoolEnv(value?: string): boolean {
@@ -193,13 +220,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ? expandHome(env.ASC_AUDIT_LOG_PATH)
     : expandHome("~/.appstore/asc-mcp-audit.jsonl");
 
+  const parsedToolsets = parseToolsetsLenient(env.ASC_TOOLSETS);
+
   return {
     credentials,
     credentialsError,
     vendorNumber: env.ASC_VENDOR_NUMBER?.trim() || undefined,
     defaultAppId: env.ASC_DEFAULT_APP_ID?.trim() || undefined,
     defaultBundleId: env.ASC_DEFAULT_BUNDLE_ID?.trim() || undefined,
-    toolsets: parseToolsets(env.ASC_TOOLSETS),
+    toolsets: parsedToolsets.toolsets,
+    toolsetsWarning: parsedToolsets.warning,
     readOnly: parseBoolEnv(env.ASC_READ_ONLY),
     policyConfigPath: env.ASC_POLICY_CONFIG_PATH?.trim()
       ? expandHome(env.ASC_POLICY_CONFIG_PATH)

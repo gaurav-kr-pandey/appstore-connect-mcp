@@ -52,6 +52,120 @@ export interface RegisteredToolSpec {
   ) => Promise<ToolResponse>;
 }
 
+export interface TypedToolSpec<TShape extends z.ZodRawShape> {
+  name: string;
+  toolset: ToolsetName;
+  description: string;
+  annotations: ToolAnnotationsSpec;
+  isWrite: boolean;
+  inputSchema: TShape;
+  handler: (
+    args: z.infer<z.ZodObject<TShape>>,
+    ctx: ToolContext,
+    progress: ProgressReporter,
+  ) => Promise<ToolResponse>;
+}
+
+/**
+ * Type-safe helper that infers handler `args` directly from the tool's Zod `inputSchema`
+ * while returning a `RegisteredToolSpec` compatible with `ToolRegistry`.
+ */
+export function defineTool<TShape extends z.ZodRawShape>(
+  spec: TypedToolSpec<TShape>,
+): RegisteredToolSpec {
+  return {
+    ...spec,
+    handler: (args, ctx, progress) =>
+      spec.handler(args as z.infer<z.ZodObject<TShape>>, ctx, progress),
+  };
+}
+
+const LIVE_APP_INFO_STATES = new Set([
+  "READY_FOR_DISTRIBUTION",
+  "READY_FOR_SALE",
+  "REPLACED_WITH_NEW_INFO",
+]);
+
+const EDITABLE_DRAFT_APP_INFO_STATES = new Set([
+  "PREPARE_FOR_SUBMISSION",
+  "DEVELOPER_REJECTED",
+  "REJECTED",
+  "METADATA_REJECTED",
+  "INVALID_BINARY",
+  "READY_FOR_REVIEW",
+]);
+
+/**
+ * Selects the appropriate `appInfos` record (preferring editable/inflight over locked live records)
+ * and scopes `appInfoLocalizations` strictly to that `appInfo`'s relationship IDs so live and draft
+ * localizations never collide when an app has multiple `appInfos`.
+ */
+export function resolveTargetAppInfo(
+  infosDoc: JsonApiDocument<JsonApiResource[]> | null | undefined,
+  options?: { preferEditable?: boolean; explicitAppInfoId?: string },
+): {
+  targetInfo: JsonApiResource | null;
+  localizationsByLocale: Map<string, JsonApiResource>;
+} {
+  const infos = Array.isArray(infosDoc?.data) ? infosDoc.data : [];
+  const included = infosDoc?.included ?? [];
+  const getState = (info: JsonApiResource) =>
+    String(info.attributes?.appStoreState ?? info.attributes?.state ?? "");
+
+  let targetInfo: JsonApiResource | null = null;
+  if (options?.explicitAppInfoId) {
+    targetInfo = infos.find((i) => i.id === options.explicitAppInfoId) ?? null;
+  } else if (options?.preferEditable !== false) {
+    targetInfo =
+      infos.find((i) => EDITABLE_DRAFT_APP_INFO_STATES.has(getState(i))) ??
+      infos.find((i) => {
+        const st = getState(i);
+        return st !== "" && !LIVE_APP_INFO_STATES.has(st);
+      }) ??
+      infos[0] ??
+      null;
+  } else {
+    targetInfo = infos[0] ?? null;
+  }
+
+  const localizationsByLocale = new Map<string, JsonApiResource>();
+  if (!targetInfo) {
+    return { targetInfo: null, localizationsByLocale };
+  }
+
+  const targetLocRefs = targetInfo.relationships?.appInfoLocalizations?.data;
+  let allowedIds: Set<string> | null = null;
+  let excludedIds: Set<string> | null = null;
+
+  if (Array.isArray(targetLocRefs)) {
+    allowedIds = new Set(
+      (targetLocRefs as Array<{ id?: string }>).map((r) => r.id ?? "").filter(Boolean),
+    );
+  } else if (infos.length > 1) {
+    excludedIds = new Set<string>();
+    for (const other of infos) {
+      if (other.id === targetInfo.id) continue;
+      const otherRefs = other.relationships?.appInfoLocalizations?.data;
+      if (Array.isArray(otherRefs)) {
+        for (const r of otherRefs as Array<{ id?: string }>) {
+          if (r.id) excludedIds.add(r.id);
+        }
+      }
+    }
+  }
+
+  for (const inc of included) {
+    if (inc.type !== "appInfoLocalizations" || typeof inc.attributes?.locale !== "string") {
+      continue;
+    }
+    if (allowedIds && !allowedIds.has(inc.id)) continue;
+    if (excludedIds?.has(inc.id)) continue;
+    localizationsByLocale.set(inc.attributes.locale, inc);
+  }
+
+  return { targetInfo, localizationsByLocale };
+}
+
 export async function resolveAppId(
   provided: string | undefined,
   ctx: ToolContext,

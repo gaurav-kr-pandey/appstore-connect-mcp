@@ -9,7 +9,12 @@ import {
   lintLocaleMetadata,
 } from "../policy/linter.js";
 import { requireExplicitAck, runGuardedWrite } from "../security/write-gate.js";
-import { okResult, type RegisteredToolSpec, resolveAppId } from "../tools/types.js";
+import {
+  okResult,
+  type RegisteredToolSpec,
+  resolveAppId,
+  resolveTargetAppInfo,
+} from "../tools/types.js";
 
 const writeGateSchema = {
   dryRun: z
@@ -71,9 +76,11 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
         const [verDoc, infosDoc, promosRes] = await Promise.all([
           client.get<JsonApiDocument<JsonApiResource>>(`/v1/appStoreVersions/${versionId}`, {
             include: "build,appStoreVersionLocalizations,appStoreReviewDetail",
+            "limit[appStoreVersionLocalizations]": 50,
           }),
           client.get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/appInfos`, {
             include: "appInfoLocalizations",
+            "limit[appInfoLocalizations]": 50,
             limit: 5,
           }),
           client
@@ -151,13 +158,10 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
           attachedBuildId = build?.id ?? attachedBuildId;
         }
 
-        // Metadata policy lint across all version + appInfo localizations
-        const infoLocByLocale = new Map<string, JsonApiResource>();
-        for (const inc of infosDoc.included ?? []) {
-          if (inc.type === "appInfoLocalizations" && typeof inc.attributes?.locale === "string") {
-            infoLocByLocale.set(inc.attributes.locale, inc);
-          }
-        }
+        // Metadata policy lint across all version + editable appInfo localizations
+        const { localizationsByLocale: infoLocByLocale } = resolveTargetAppInfo(infosDoc, {
+          preferEditable: true,
+        });
         const verLocs = (verDoc.included ?? []).filter(
           (i) => i.type === "appStoreVersionLocalizations",
         );
@@ -208,29 +212,53 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
           }
         }
 
-        // Media assetDeliveryState COMPLETE check on primary localization (best-effort)
-        const primaryVerLoc = verLocs[0];
-        if (primaryVerLoc?.id) {
-          try {
-            const ssDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
-              `/v1/appStoreVersionLocalizations/${primaryVerLoc.id}/appScreenshotSets`,
-              { include: "appScreenshots", limit: 20 },
-            );
-            for (const inc of ssDoc.included ?? []) {
-              if (inc.type !== "appScreenshots") continue;
-              const delivery = (inc.attributes?.assetDeliveryState ?? {}) as {
-                state?: string;
-                errors?: unknown[];
-              };
-              if (delivery.state && delivery.state !== "COMPLETE") {
-                blockers.push(
-                  `Screenshot '${String(inc.attributes?.fileName ?? inc.id)}' is still in state '${delivery.state}' (must reach COMPLETE before submission).`,
-                );
+        // Media assetDeliveryState COMPLETE check across ALL version localizations (screenshots & previews)
+        const mediaCheckBatchSize = 4;
+        for (let offset = 0; offset < verLocs.length; offset += mediaCheckBatchSize) {
+          const slice = verLocs.slice(offset, offset + mediaCheckBatchSize);
+          await Promise.all(
+            slice.map(async (vl) => {
+              if (!vl?.id) return;
+              const locName = String(vl.attributes?.locale ?? vl.id);
+              const [ssDoc, prevDoc] = await Promise.all([
+                client
+                  .get<JsonApiDocument<JsonApiResource[]>>(
+                    `/v1/appStoreVersionLocalizations/${vl.id}/appScreenshotSets`,
+                    { include: "appScreenshots", "limit[appScreenshots]": 50, limit: 20 },
+                  )
+                  .catch(() => null),
+                client
+                  .get<JsonApiDocument<JsonApiResource[]>>(
+                    `/v1/appStoreVersionLocalizations/${vl.id}/appPreviewSets`,
+                    { include: "appPreviews", "limit[appPreviews]": 50, limit: 20 },
+                  )
+                  .catch(() => null),
+              ]);
+
+              for (const inc of ssDoc?.included ?? []) {
+                if (inc.type !== "appScreenshots") continue;
+                const delivery = (inc.attributes?.assetDeliveryState ?? {}) as {
+                  state?: string;
+                };
+                if (delivery.state && delivery.state !== "COMPLETE") {
+                  blockers.push(
+                    `Screenshot '${String(inc.attributes?.fileName ?? inc.id)}' (${locName}) is still in state '${delivery.state}' (must reach COMPLETE before submission).`,
+                  );
+                }
               }
-            }
-          } catch {
-            // Best-effort screenshot processing check
-          }
+              for (const inc of prevDoc?.included ?? []) {
+                if (inc.type !== "appPreviews") continue;
+                const delivery = (inc.attributes?.assetDeliveryState ?? {}) as {
+                  state?: string;
+                };
+                if (delivery.state && delivery.state !== "COMPLETE") {
+                  blockers.push(
+                    `App Preview '${String(inc.attributes?.fileName ?? inc.id)}' (${locName}) is still in state '${delivery.state}' (must reach COMPLETE before submission).`,
+                  );
+                }
+              }
+            }),
+          );
         }
 
         if (blockers.length > 0) {
@@ -261,104 +289,179 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
             policyWarnings: lint.warningCount,
           }),
           execute: async () => {
-            const subDoc = await client.post<JsonApiDocument<JsonApiResource>>(
-              "/v1/reviewSubmissions",
-              {
-                data: {
-                  type: "reviewSubmissions",
-                  attributes: { platform },
-                  relationships: { app: { data: { type: "apps", id: appId } } },
+            // Reuse an existing open READY_FOR_REVIEW draft submission on (appId, platform) if one already exists
+            let existingDraftId: string | undefined;
+            const existingAttachedKeys = new Set<string>();
+            const openSubsDoc = await client
+              .get<JsonApiDocument<JsonApiResource[]>>(`/v1/apps/${appId}/reviewSubmissions`, {
+                "filter[platform]": platform,
+                "filter[state]": "READY_FOR_REVIEW",
+                include: "items",
+                "limit[items]": 50,
+                limit: 5,
+              })
+              .catch(() => null);
+
+            if (openSubsDoc && Array.isArray(openSubsDoc.data)) {
+              const draft = openSubsDoc.data.find(
+                (s) =>
+                  s.type === "reviewSubmissions" &&
+                  s.attributes?.state === "READY_FOR_REVIEW" &&
+                  (!s.attributes?.platform || s.attributes.platform === platform),
+              );
+              if (draft?.id) {
+                existingDraftId = draft.id;
+                const itemIds = new Set(
+                  (
+                    (draft.relationships?.items?.data as Array<{ id: string }> | undefined) ?? []
+                  ).map((r) => r.id),
+                );
+                for (const inc of openSubsDoc.included ?? []) {
+                  if (inc.type !== "reviewSubmissionItems" || !itemIds.has(inc.id)) continue;
+                  const av = (
+                    inc.relationships?.appStoreVersion?.data as { id?: string } | undefined
+                  )?.id;
+                  if (av) existingAttachedKeys.add(`appStoreVersion:${av}`);
+                  const iv = (
+                    inc.relationships?.inAppPurchaseVersion?.data as { id?: string } | undefined
+                  )?.id;
+                  if (iv) existingAttachedKeys.add(`inAppPurchaseVersion:${iv}`);
+                  const sv = (
+                    inc.relationships?.subscriptionVersion?.data as { id?: string } | undefined
+                  )?.id;
+                  if (sv) existingAttachedKeys.add(`subscriptionVersion:${sv}`);
+                }
+              }
+            }
+
+            let submissionId = existingDraftId;
+            if (!submissionId) {
+              const subDoc = await client.post<JsonApiDocument<JsonApiResource>>(
+                "/v1/reviewSubmissions",
+                {
+                  data: {
+                    type: "reviewSubmissions",
+                    attributes: { platform },
+                    relationships: { app: { data: { type: "apps", id: appId } } },
+                  },
                 },
-              },
-            );
-            const submissionId = subDoc.data?.id;
+              );
+              submissionId = subDoc.data?.id;
+            }
             if (!submissionId) throw new Error("Apple did not return reviewSubmission ID.");
 
+            const portalUrl = `https://appstoreconnect.apple.com/apps/${appId}/distribution/reviewsubmissions/details/${submissionId}`;
             const attachedItems: Array<{ type: string; id: string; itemId?: string }> = [];
 
-            // Attach App Store Version
-            const verItem = await client.post<JsonApiDocument<JsonApiResource>>(
-              "/v1/reviewSubmissionItems",
-              {
-                data: {
-                  type: "reviewSubmissionItems",
-                  relationships: {
-                    reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
-                    appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
-                  },
-                },
-              },
-            );
-            attachedItems.push({
-              type: "appStoreVersion",
-              id: versionId,
-              itemId: verItem.data?.id,
-            });
-
-            // Attach optional API 4.4.1 In-App Purchase Versions
-            for (const iapVerId of iapVersionIds) {
-              const iapItem = await client.post<JsonApiDocument<JsonApiResource>>(
-                "/v1/reviewSubmissionItems",
-                {
-                  data: {
-                    type: "reviewSubmissionItems",
-                    relationships: {
-                      reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
-                      inAppPurchaseVersion: {
-                        data: { type: "inAppPurchaseVersions", id: iapVerId },
+            try {
+              // Attach App Store Version (skip if already attached to reused draft)
+              if (!existingAttachedKeys.has(`appStoreVersion:${versionId}`)) {
+                const verItem = await client.post<JsonApiDocument<JsonApiResource>>(
+                  "/v1/reviewSubmissionItems",
+                  {
+                    data: {
+                      type: "reviewSubmissionItems",
+                      relationships: {
+                        reviewSubmission: {
+                          data: { type: "reviewSubmissions", id: submissionId },
+                        },
+                        appStoreVersion: { data: { type: "appStoreVersions", id: versionId } },
                       },
                     },
                   },
-                },
-              );
-              attachedItems.push({
-                type: "inAppPurchaseVersion",
-                id: iapVerId,
-                itemId: iapItem.data?.id,
-              });
-            }
+                );
+                attachedItems.push({
+                  type: "appStoreVersion",
+                  id: versionId,
+                  itemId: verItem.data?.id,
+                });
+              } else {
+                attachedItems.push({ type: "appStoreVersion", id: versionId });
+              }
 
-            // Attach optional API 4.4.1 Subscription Versions
-            for (const subVerId of subVersionIds) {
-              const subItem = await client.post<JsonApiDocument<JsonApiResource>>(
-                "/v1/reviewSubmissionItems",
-                {
-                  data: {
-                    type: "reviewSubmissionItems",
-                    relationships: {
-                      reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
-                      subscriptionVersion: {
-                        data: { type: "subscriptionVersions", id: subVerId },
+              // Attach optional API 4.4.1 In-App Purchase Versions
+              for (const iapVerId of iapVersionIds) {
+                if (!existingAttachedKeys.has(`inAppPurchaseVersion:${iapVerId}`)) {
+                  const iapItem = await client.post<JsonApiDocument<JsonApiResource>>(
+                    "/v1/reviewSubmissionItems",
+                    {
+                      data: {
+                        type: "reviewSubmissionItems",
+                        relationships: {
+                          reviewSubmission: {
+                            data: { type: "reviewSubmissions", id: submissionId },
+                          },
+                          inAppPurchaseVersion: {
+                            data: { type: "inAppPurchaseVersions", id: iapVerId },
+                          },
+                        },
                       },
                     },
+                  );
+                  attachedItems.push({
+                    type: "inAppPurchaseVersion",
+                    id: iapVerId,
+                    itemId: iapItem.data?.id,
+                  });
+                } else {
+                  attachedItems.push({ type: "inAppPurchaseVersion", id: iapVerId });
+                }
+              }
+
+              // Attach optional API 4.4.1 Subscription Versions
+              for (const subVerId of subVersionIds) {
+                if (!existingAttachedKeys.has(`subscriptionVersion:${subVerId}`)) {
+                  const subItem = await client.post<JsonApiDocument<JsonApiResource>>(
+                    "/v1/reviewSubmissionItems",
+                    {
+                      data: {
+                        type: "reviewSubmissionItems",
+                        relationships: {
+                          reviewSubmission: {
+                            data: { type: "reviewSubmissions", id: submissionId },
+                          },
+                          subscriptionVersion: {
+                            data: { type: "subscriptionVersions", id: subVerId },
+                          },
+                        },
+                      },
+                    },
+                  );
+                  attachedItems.push({
+                    type: "subscriptionVersion",
+                    id: subVerId,
+                    itemId: subItem.data?.id,
+                  });
+                } else {
+                  attachedItems.push({ type: "subscriptionVersion", id: subVerId });
+                }
+              }
+
+              // Submit for review
+              const finalDoc = await client.patch<JsonApiDocument<JsonApiResource>>(
+                `/v1/reviewSubmissions/${submissionId}`,
+                {
+                  data: {
+                    type: "reviewSubmissions",
+                    id: submissionId,
+                    attributes: { submitted: true },
                   },
                 },
               );
-              attachedItems.push({
-                type: "subscriptionVersion",
-                id: subVerId,
-                itemId: subItem.data?.id,
-              });
+
+              return {
+                submissionId,
+                reusedExistingDraft: Boolean(existingDraftId),
+                state: finalDoc.data?.attributes?.state ?? "WAITING_FOR_REVIEW",
+                attachedItems,
+                portalUrl,
+              };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              throw new Error(
+                `${msg} (Draft reviewSubmission '${submissionId}' has ${attachedItems.length} attached item(s); inspect at ${portalUrl} or re-run asc_create_and_submit_review to resume.)`,
+              );
             }
-
-            // Submit for review
-            const finalDoc = await client.patch<JsonApiDocument<JsonApiResource>>(
-              `/v1/reviewSubmissions/${submissionId}`,
-              {
-                data: {
-                  type: "reviewSubmissions",
-                  id: submissionId,
-                  attributes: { submitted: true },
-                },
-              },
-            );
-
-            return {
-              submissionId,
-              state: finalDoc.data?.attributes?.state ?? "WAITING_FOR_REVIEW",
-              attachedItems,
-              portalUrl: `https://appstoreconnect.apple.com/apps/${appId}/distribution/reviewsubmissions/details/${submissionId}`,
-            };
           },
         });
 
@@ -399,7 +502,7 @@ export function createReviewsWriteTools(): RegisteredToolSpec[] {
 
         const current = await client.get<JsonApiDocument<JsonApiResource>>(
           `/v1/reviewSubmissions/${submissionId}`,
-          { include: "items" },
+          { include: "items", "limit[items]": 50 },
         );
         const state = String(current.data?.attributes?.state ?? "UNKNOWN");
         const itemCount = (current.included ?? []).filter(

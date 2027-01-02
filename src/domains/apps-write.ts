@@ -5,7 +5,12 @@ import { z } from "zod";
 import type { JsonApiDocument, JsonApiResource } from "../client/http.js";
 import { lintLocaleMetadata } from "../policy/linter.js";
 import { runGuardedWrite } from "../security/write-gate.js";
-import { okResult, type RegisteredToolSpec, resolveAppId } from "../tools/types.js";
+import {
+  okResult,
+  type RegisteredToolSpec,
+  resolveAppId,
+  resolveTargetAppInfo,
+} from "../tools/types.js";
 
 const appInfoLocUpdateSchema = z.object({
   locale: z.string().min(2).describe("BCP-47 locale (e.g. 'en-US')."),
@@ -109,20 +114,18 @@ export function createAppsWriteTools(): RegisteredToolSpec[] {
         const client = ctx.getClient();
         const infosDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(
           `/v1/apps/${appId}/appInfos`,
-          { include: "appInfoLocalizations,ageRatingDeclaration", limit: 10 },
+          {
+            include: "appInfoLocalizations,ageRatingDeclaration",
+            "limit[appInfoLocalizations]": 50,
+            limit: 10,
+          },
         );
-        const infos = Array.isArray(infosDoc.data) ? infosDoc.data : [];
-        const targetInfo =
-          (args.appInfoId ? infos.find((i) => i.id === args.appInfoId) : infos[0]) ?? null;
+        const { targetInfo, localizationsByLocale: existingLocs } = resolveTargetAppInfo(infosDoc, {
+          preferEditable: true,
+          explicitAppInfoId: args.appInfoId as string | undefined,
+        });
         if (!targetInfo) {
           throw new Error(`No App Info record found for app '${appId}'.`);
-        }
-
-        const existingLocs = new Map<string, JsonApiResource>();
-        for (const inc of infosDoc.included ?? []) {
-          if (inc.type === "appInfoLocalizations" && typeof inc.attributes?.locale === "string") {
-            existingLocs.set(inc.attributes.locale, inc);
-          }
         }
         const ageRatingRef = targetInfo.relationships?.ageRatingDeclaration?.data as
           | { id?: string }
@@ -255,13 +258,23 @@ export function createAppsWriteTools(): RegisteredToolSpec[] {
           preview: () => ({ appId, appInfoId: targetInfo.id, operations: plannedOps }),
           execute: async () => {
             const applied: Array<{ op: string; status: number }> = [];
-            for (const op of plannedOps) {
-              const res = await client.requestJson({
-                method: op.method as "POST" | "PATCH",
-                path: op.path,
-                body: op.payload,
-              });
-              applied.push({ op: op.op, status: res.status });
+            try {
+              for (const op of plannedOps) {
+                const res = await client.requestJson({
+                  method: op.method as "POST" | "PATCH",
+                  path: op.path,
+                  body: op.payload,
+                });
+                applied.push({ op: op.op, status: res.status });
+              }
+            } catch (err) {
+              if (applied.length > 0) {
+                const msg = err instanceof Error ? err.message : String(err);
+                throw new Error(
+                  `${msg} (Completed operations before error: ${applied.map((a) => a.op).join(", ")})`,
+                );
+              }
+              throw err;
             }
             return { appId, appInfoId: targetInfo.id, applied };
           },

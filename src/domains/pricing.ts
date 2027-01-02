@@ -2,13 +2,66 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { z } from "zod";
-import type { JsonApiDocument, JsonApiResource } from "../client/http.js";
-import { okResult, type RegisteredToolSpec, resolveAppId } from "../tools/types.js";
+import type { AscHttpClient, JsonApiDocument, JsonApiResource } from "../client/http.js";
+import { defineTool, okResult, type RegisteredToolSpec, resolveAppId } from "../tools/types.js";
 import { narrowPricePointsByAmount } from "./iap.js";
+
+/**
+ * Fetches AppAvailabilityV2 and counts all available territories accurately across all 175+ storefronts.
+ * Apple caps `limit[territoryAvailabilities]` on `include=` at 50, so when 50 included records are returned
+ * we query `/v2/appAvailabilities/{id}/territoryAvailabilities?limit=200` to get the full worldwide count.
+ */
+export async function fetchAppAvailabilitySummary(
+  client: AscHttpClient,
+  appId: string,
+): Promise<{
+  id: string;
+  availableInNewTerritories: unknown;
+  availableTerritoryCount: number;
+} | null> {
+  const availDoc = await client.get<JsonApiDocument<JsonApiResource>>(
+    `/v1/apps/${appId}/appAvailabilityV2`,
+    {
+      include: "territoryAvailabilities",
+      "limit[territoryAvailabilities]": 50,
+    },
+  );
+  if (!availDoc.data) return null;
+
+  const includedTerrs = (availDoc.included ?? []).filter(
+    (t) => t.type === "territoryAvailabilities",
+  );
+  let availableTerritoryCount = includedTerrs.filter(
+    (t) => t.attributes?.available === true,
+  ).length;
+
+  if (includedTerrs.length >= 50 && availDoc.data.id) {
+    const fullTerrDoc = await client
+      .get<JsonApiDocument<JsonApiResource[]>>(
+        `/v2/appAvailabilities/${availDoc.data.id}/territoryAvailabilities`,
+        {
+          "fields[territoryAvailabilities]": "available",
+          limit: 200,
+        },
+      )
+      .catch(() => null);
+    if (fullTerrDoc && Array.isArray(fullTerrDoc.data) && fullTerrDoc.data.length > 0) {
+      availableTerritoryCount = fullTerrDoc.data.filter(
+        (t) => t.attributes?.available === true,
+      ).length;
+    }
+  }
+
+  return {
+    id: availDoc.data.id,
+    availableInNewTerritories: availDoc.data.attributes?.availableInNewTerritories,
+    availableTerritoryCount,
+  };
+}
 
 export function createPricingReadTools(): RegisteredToolSpec[] {
   return [
-    {
+    defineTool({
       name: "asc_get_pricing_and_availability",
       toolset: "pricing",
       isWrite: false,
@@ -25,16 +78,14 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
         appId: z.string().optional().describe("App Store Connect app ID."),
       },
       async handler(args, ctx) {
-        const appId = await resolveAppId(args.appId as string | undefined, ctx);
+        const appId = await resolveAppId(args.appId, ctx);
         const client = ctx.getClient();
 
         const [schedRes, availRes] = await Promise.allSettled([
           client.get<JsonApiDocument<JsonApiResource>>(`/v1/apps/${appId}/appPriceSchedule`, {
             include: "baseTerritory",
           }),
-          client.get<JsonApiDocument<JsonApiResource>>(`/v1/apps/${appId}/appAvailabilityV2`, {
-            include: "territoryAvailabilities",
-          }),
+          fetchAppAvailabilitySummary(client, appId),
         ]);
 
         const scheduleId =
@@ -81,25 +132,15 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
           }
         }
 
-        const availability =
-          availRes.status === "fulfilled" && availRes.value.data
-            ? {
-                id: availRes.value.data.id,
-                availableInNewTerritories:
-                  availRes.value.data.attributes?.availableInNewTerritories,
-                availableTerritoryCount: (availRes.value.included ?? []).filter(
-                  (t) => t.type === "territoryAvailabilities" && t.attributes?.available === true,
-                ).length,
-              }
-            : null;
+        const availability = availRes.status === "fulfilled" ? availRes.value : null;
 
         return okResult(
           `App ${appId} pricing: baseTerritory=${String(baseTerritory ?? "unknown")}, ${manualPrices.length} manual price row(s), ${String(availability?.availableTerritoryCount ?? "unknown")} available territories.`,
           { appId, baseTerritory, manualPrices, availability },
         );
       },
-    },
-    {
+    }),
+    defineTool({
       name: "asc_list_app_price_points",
       toolset: "pricing",
       isWrite: false,
@@ -132,10 +173,10 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
           .describe("How many nearest tiers to return (default 10)."),
       },
       async handler(args, ctx) {
-        const appId = await resolveAppId(args.appId as string | undefined, ctx);
-        const territory = String(args.territory ?? "USA").toUpperCase();
-        const nearAmount = args.nearAmount as number | undefined;
-        const nearCount = (args.nearCount as number | undefined) ?? 10;
+        const appId = await resolveAppId(args.appId, ctx);
+        const territory = (args.territory ?? "USA").toUpperCase();
+        const nearAmount = args.nearAmount;
+        const nearCount = args.nearCount ?? 10;
         const client = ctx.getClient();
 
         const page = await client.paginate({
@@ -161,6 +202,6 @@ export function createPricingReadTools(): RegisteredToolSpec[] {
           { appId, territory, totalAvailableTiers: parsed.length, pricePoints: narrowed },
         );
       },
-    },
+    }),
   ];
 }

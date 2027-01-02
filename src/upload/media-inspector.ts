@@ -80,6 +80,9 @@ export function inspectImageFile(filePath: string): ImageInspection {
     }
     const width = buf.readUInt32BE(16);
     const height = buf.readUInt32BE(20);
+    if (width <= 0 || height <= 0) {
+      throw new Error(`Invalid PNG dimensions (${width}x${height}): ${filePath}`);
+    }
     const colorType = buf[25];
     // PNG colorType: 4 = Grayscale+Alpha, 6 = Truecolour+Alpha
     let hasAlpha = colorType === 4 || colorType === 6;
@@ -137,6 +140,9 @@ export function inspectImageFile(filePath: string): ImageInspection {
       if (isSof && offset + 7 <= buf.length) {
         const height = buf.readUInt16BE(offset + 3);
         const width = buf.readUInt16BE(offset + 5);
+        if (width <= 0 || height <= 0) {
+          throw new Error(`Invalid JPEG dimensions (${width}x${height}): ${filePath}`);
+        }
         return { format: "jpeg", width, height, hasAlpha: false, fileSize };
       }
       offset += segLen;

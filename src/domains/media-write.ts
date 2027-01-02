@@ -44,6 +44,7 @@ async function resolveOrCreateMediaSet(args: {
 
   const setsDoc = await client.get<JsonApiDocument<JsonApiResource[]>>(listPath, {
     include: relKey,
+    [`limit[${relKey}]`]: 50,
     limit: 50,
   });
   const sets = Array.isArray(setsDoc.data) ? setsDoc.data : [];
@@ -401,30 +402,40 @@ export function createMediaWriteTools(): RegisteredToolSpec[] {
 
             if (isSetAtCapacity) {
               await client.delete(`/v1/${resourceType}/${replaceAssetId}`);
-              const uploaded = await performAtomicMediaUpload({
-                client,
-                assetKind,
-                setId: setInfo.setId,
-                filePath,
-                md5: checksums.md5,
-                fileSize: checksums.fileSize,
-                mimeType: inspection.kind === "preview" ? inspection.mimeType : undefined,
-                previewFrameTimeCode: args.previewFrameTimeCode as string | undefined,
-                progress,
-              });
-              const finalOrder = [...setInfo.existingAssetIds];
-              finalOrder[slotIndex] = uploaded.assetId;
-              await client.patch(setPath, {
-                data: finalOrder.map((id) => ({ type: resourceType, id })),
-              });
-              return {
-                setId: setInfo.setId,
-                slotPosition: slotIndex + 1,
-                replacedAssetId: replaceAssetId,
-                newAssetId: uploaded.assetId,
-                deletedFirst: true,
-                finalOrder,
-              };
+              let uploadedAssetId: string | null = null;
+              try {
+                const uploaded = await performAtomicMediaUpload({
+                  client,
+                  assetKind,
+                  setId: setInfo.setId,
+                  filePath,
+                  md5: checksums.md5,
+                  fileSize: checksums.fileSize,
+                  mimeType: inspection.kind === "preview" ? inspection.mimeType : undefined,
+                  previewFrameTimeCode: args.previewFrameTimeCode as string | undefined,
+                  progress,
+                });
+                uploadedAssetId = uploaded.assetId;
+                const finalOrder = [...setInfo.existingAssetIds];
+                finalOrder[slotIndex] = uploaded.assetId;
+                await client.patch(setPath, {
+                  data: finalOrder.map((id) => ({ type: resourceType, id })),
+                });
+                return {
+                  setId: setInfo.setId,
+                  slotPosition: slotIndex + 1,
+                  replacedAssetId: replaceAssetId,
+                  newAssetId: uploaded.assetId,
+                  deletedFirst: true,
+                  finalOrder,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                const recoveryHint = uploadedAssetId
+                  ? `Old ${assetKind} '${replaceAssetId}' was deleted and new ${assetKind} '${uploadedAssetId}' reached COMPLETE in set '${setInfo.setId}', but reorder failed; recover with asc_reorder_media.`
+                  : `Old ${assetKind} '${replaceAssetId}' was already deleted from set '${setInfo.setId}' before replacement upload failed; re-run asc_upload_media_asset + asc_reorder_media to restore slot #${slotIndex + 1}.`;
+                throw new Error(`${msg} (Recovery note: ${recoveryHint})`);
+              }
             }
 
             const uploaded = await performAtomicMediaUpload({

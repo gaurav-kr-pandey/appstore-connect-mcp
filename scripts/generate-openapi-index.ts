@@ -35,7 +35,7 @@ interface IndexedOp {
   path: string;
   operationId: string;
   deprecated?: boolean;
-  params: IndexedParam[];
+  params?: IndexedParam[];
   hasBody?: boolean;
   responseContentTypes?: string[];
 }
@@ -82,12 +82,15 @@ function buildIndex(rawSpec: Record<string, unknown>): SchemaIndex {
       const okResp = responses["200"] ?? responses["201"] ?? responses["204"];
       const contentTypes = okResp?.content ? Object.keys(okResp.content).sort() : undefined;
 
+      const sortedParams = Array.from(mergedParams.values()).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
       const indexed: IndexedOp = {
         method: m.toUpperCase() as IndexedOp["method"],
         path: rawPath,
         operationId: String(op.operationId ?? `${m}_${rawPath}`),
-        params: Array.from(mergedParams.values()).sort((a, b) => a.name.localeCompare(b.name)),
       };
+      if (sortedParams.length > 0) indexed.params = sortedParams;
       if (op.deprecated === true) indexed.deprecated = true;
       if (op.requestBody) indexed.hasBody = true;
       if (contentTypes?.some((ct) => ct !== "application/json")) {

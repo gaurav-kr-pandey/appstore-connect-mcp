@@ -57,6 +57,14 @@ function percentile(samples, p) {
 
 const COLD_BOOT_RUNS = 20;
 const SOAK_ITERATIONS = 50;
+const hermeticHome = mkdtempSync(join(tmpdir(), "asc-sre-hermetic-home-"));
+process.on("exit", () => {
+  try {
+    rmSync(hermeticHome, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup
+  }
+});
 
 console.log(
   "Running SRE Reliability, 50x Zero-Flake Soak, Tail-Latency & 500 MB Memory Suite...\n",
@@ -73,7 +81,8 @@ for (let i = 0; i < COLD_BOOT_RUNS; i++) {
   const t0 = performance.now();
   await new Promise((resolveRun, rejectRun) => {
     const child = spawn(process.execPath, [DIST_ENTRY], {
-      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ASC_DEBUG: "1" },
+      cwd: hermeticHome,
+      env: { PATH: process.env.PATH ?? "", HOME: hermeticHome, ASC_DEBUG: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdoutBuf = "";
@@ -143,7 +152,8 @@ const fortyLocales = Array.from({ length: 40 }, (_, idx) => ({
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: [DIST_ENTRY],
-  env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+  cwd: hermeticHome,
+  env: { PATH: process.env.PATH ?? "", HOME: hermeticHome },
   stderr: "pipe",
 });
 const client = new Client({ name: "sre-soak-client", version: "1.0.0" });

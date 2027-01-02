@@ -8,7 +8,7 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "lcov"],
       include: ["src/**/*.ts"],
-      exclude: ["src/index.ts", "src/cli/**"],
+      exclude: ["src/index.ts", "src/cli/init.ts"],
       thresholds: {
         statements: 90,
         lines: 90,

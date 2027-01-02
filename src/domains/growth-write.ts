@@ -254,20 +254,32 @@ export function createGrowthWriteTools(): RegisteredToolSpec[] {
           .string()
           .optional()
           .describe("Existing Nomination UUID to update (omit to create)."),
-        name: z.string().min(1).describe("Internal nomination title."),
+        name: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Internal nomination title (required when creating; optional when updating)."),
         type: z
           .enum(["APP_LAUNCH", "APP_ENHANCEMENTS", "NEW_CONTENT"])
-          .describe("Nomination type."),
+          .optional()
+          .describe("Nomination type (required when creating; optional when updating)."),
         description: z
           .string()
           .min(1)
-          .describe("Editorial pitch describing what makes the release notable."),
-        publishStartDate: z.string().min(8).describe("Target publish start date (ISO-8601)."),
+          .optional()
+          .describe(
+            "Editorial pitch describing what makes the release notable (required when creating).",
+          ),
+        publishStartDate: z
+          .string()
+          .min(8)
+          .optional()
+          .describe("Target publish start date in ISO-8601 (required when creating)."),
         publishEndDate: z.string().optional(),
         submitted: z
           .boolean()
-          .default(false)
-          .describe("False for draft (default), true to submit to Apple Editorial."),
+          .optional()
+          .describe("False for draft (default when creating), true to submit to Apple Editorial."),
         deviceFamilies: z
           .array(z.enum(["IPHONE", "IPAD", "APPLE_TV", "APPLE_WATCH", "MAC", "VISION"]))
           .optional(),
@@ -277,17 +289,35 @@ export function createGrowthWriteTools(): RegisteredToolSpec[] {
       },
       async handler(args, ctx) {
         const nomId = args.nominationId as string | undefined;
-        const attrs: Record<string, unknown> = {
-          name: args.name,
-          type: args.type,
-          description: args.description,
-          publishStartDate: args.publishStartDate,
-          submitted: args.submitted === true,
-        };
-        if (args.publishEndDate) attrs.publishEndDate = args.publishEndDate;
-        if (args.deviceFamilies) attrs.deviceFamilies = args.deviceFamilies;
-        if (args.locales) attrs.locales = args.locales;
-        if (args.notes) attrs.notes = args.notes;
+        if (!nomId) {
+          const missing: string[] = [];
+          if (!args.name) missing.push("name");
+          if (!args.type) missing.push("type");
+          if (!args.description) missing.push("description");
+          if (!args.publishStartDate) missing.push("publishStartDate");
+          if (missing.length > 0) {
+            throw new Error(`Creating a new featuring nomination requires: ${missing.join(", ")}.`);
+          }
+        }
+
+        const attrs: Record<string, unknown> = {};
+        if (args.name !== undefined) attrs.name = args.name;
+        if (args.type !== undefined) attrs.type = args.type;
+        if (args.description !== undefined) attrs.description = args.description;
+        if (args.publishStartDate !== undefined) attrs.publishStartDate = args.publishStartDate;
+        if (args.submitted !== undefined) {
+          attrs.submitted = args.submitted === true;
+        } else if (!nomId) {
+          attrs.submitted = false;
+        }
+        if (args.publishEndDate !== undefined) attrs.publishEndDate = args.publishEndDate;
+        if (args.deviceFamilies !== undefined) attrs.deviceFamilies = args.deviceFamilies;
+        if (args.locales !== undefined) attrs.locales = args.locales;
+        if (args.notes !== undefined) attrs.notes = args.notes;
+
+        if (Object.keys(attrs).length === 0) {
+          throw new Error("No nomination fields specified to update.");
+        }
 
         const method = nomId ? "PATCH" : "POST";
         const path = nomId ? `/v1/nominations/${nomId}` : "/v1/nominations";
@@ -324,16 +354,17 @@ export function createGrowthWriteTools(): RegisteredToolSpec[] {
             });
             return {
               id: res.data.data?.id ?? nomId,
-              name: res.data.data?.attributes?.name ?? args.name,
+              name: res.data.data?.attributes?.name ?? args.name ?? nomId,
               state: res.data.data?.attributes?.state ?? (args.submitted ? "SUBMITTED" : "DRAFT"),
             };
           },
         });
 
+        const nomLabel = String(args.name ?? nomId ?? "nomination");
         return okResult(
           dryRun
-            ? `Dry-run: would ${nomId ? "update" : "create"} featuring nomination '${String(args.name)}' (submitted=${String(args.submitted === true)}).`
-            : `${nomId ? "Updated" : "Created"} featuring nomination '${String(args.name)}' (ID: ${String((result as { id?: string }).id ?? "")}).`,
+            ? `Dry-run: would ${nomId ? "update" : "create"} featuring nomination '${nomLabel}' (submitted=${String(args.submitted === true)}).`
+            : `${nomId ? "Updated" : "Created"} featuring nomination '${nomLabel}' (ID: ${String((result as { id?: string }).id ?? "")}).`,
           { dryRun, ...result },
         );
       },

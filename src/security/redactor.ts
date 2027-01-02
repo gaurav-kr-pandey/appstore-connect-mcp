@@ -30,25 +30,40 @@ export function redactString(input: string): string {
     .replace(BEARER_PATTERN, "$1[REDACTED_TOKEN]");
 }
 
-export function redactSecrets<T>(value: T): T {
+function redactSecretsInternal<T>(value: T, seen: WeakSet<object>): T {
   if (typeof value === "string") {
     return redactString(value) as T;
   }
   if (value === null || value === undefined || typeof value !== "object") {
     return value;
   }
+  if (seen.has(value as object)) {
+    return "[Circular]" as T;
+  }
+  seen.add(value as object);
+
   if (Array.isArray(value)) {
-    return value.map((item) => redactSecrets(item)) as T;
+    return value.map((item) => redactSecretsInternal(item, seen)) as T;
   }
   const out: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (SECRET_KEYS.has(key.toLowerCase())) {
-      out[key] = val === null || val === undefined || val === "" ? null : "[REDACTED]";
-    } else {
-      out[key] = redactSecrets(val);
-    }
+    const sanitizedVal = SECRET_KEYS.has(key.toLowerCase())
+      ? val === null || val === undefined || val === ""
+        ? null
+        : "[REDACTED]"
+      : redactSecretsInternal(val, seen);
+    Object.defineProperty(out, key, {
+      value: sanitizedVal,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return out as T;
+}
+
+export function redactSecrets<T>(value: T): T {
+  return redactSecretsInternal(value, new WeakSet<object>());
 }
 
 export function redactHeaders(headers: Record<string, string> | undefined): Record<string, string> {
